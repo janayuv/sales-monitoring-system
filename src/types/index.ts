@@ -41,3 +41,5 @@ export type * from "./bindings/HsnSalesRow";
 export type * from "./bindings/HsnItemBreakdownRow";
 export type * from "./bindings/HsnInvoiceBreakdownRow";
 export type * from "./bindings/HsnGrandTotals";
+export type * from "./bindings/PartSearchResult";
+export type * from "./bindings/PartInvoiceHistoryRow";

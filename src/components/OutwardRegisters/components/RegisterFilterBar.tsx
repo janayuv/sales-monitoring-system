@@ -23,11 +23,13 @@ interface Props {
   filters: TableFilters;
   searchInputRef: RefObject<HTMLInputElement | null>;
   uniqueCustomers: { code: string; name: string }[];
+  uniqueSuppliers?: string[];
   visibleColumns: string[];
   density: TableDensity;
   setSearchQuery: (q: string) => void;
   setStatusFilter: (s: StatusType) => void;
   setCustomerFilter: (c: string) => void;
+  setSupplierFilter?: (s: string) => void;
   setDateRange: (range: any) => void;
   setMinMaxValue: (min: number | null, max: number | null) => void;
   resetFilters: () => void;
@@ -44,11 +46,13 @@ export const RegisterFilterBar: React.FC<Props> = ({
   filters,
   searchInputRef,
   uniqueCustomers,
+  uniqueSuppliers,
   visibleColumns,
   density,
   setSearchQuery,
   setStatusFilter,
   setCustomerFilter,
+  setSupplierFilter,
   setDateRange,
   setMinMaxValue,
   resetFilters,
@@ -67,6 +71,7 @@ export const RegisterFilterBar: React.FC<Props> = ({
     filters.searchQuery !== "" ||
     filters.statusFilter !== "ALL" ||
     filters.customerFilter !== "ALL" ||
+    (filters.supplierFilter && filters.supplierFilter !== "ALL") ||
     filters.dateRange.from !== "" ||
     filters.dateRange.to !== "" ||
     filters.valueRange.min !== null ||
@@ -83,7 +88,7 @@ export const RegisterFilterBar: React.FC<Props> = ({
             <input
               ref={searchInputRef as any}
               type="text"
-              placeholder="Search by Invoice No, Customer Code or Name... (Ctrl+F)"
+              placeholder="Search by Invoice No, Customer, Part No, Description, Supplier... (Ctrl+F)"
               value={filters.searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="w-full ember-input pl-9 pr-8 py-2 text-xs"
@@ -114,6 +119,22 @@ export const RegisterFilterBar: React.FC<Props> = ({
               </option>
             ))}
           </select>
+
+          {/* Supplier Dropdown Quick Filter */}
+          {uniqueSuppliers && uniqueSuppliers.length > 0 && setSupplierFilter && (
+            <select
+              value={filters.supplierFilter || "ALL"}
+              onChange={(e) => setSupplierFilter(e.target.value)}
+              className="ember-input text-xs py-1.5 px-3 rounded-lg max-w-[180px] truncate"
+            >
+              <option value="ALL">All Suppliers</option>
+              {uniqueSuppliers.map((sup) => (
+                <option key={sup} value={sup}>
+                  {sup}
+                </option>
+              ))}
+            </select>
+          )}
 
           {/* More Filters Toggle */}
           <button

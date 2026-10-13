@@ -6,6 +6,7 @@ const INITIAL_FILTERS: TableFilters = {
   searchQuery: "",
   statusFilter: "ALL",
   customerFilter: "ALL",
+  supplierFilter: "ALL",
   dateRange: {
     from: "",
     to: "",
@@ -31,15 +32,32 @@ export function useRegisterFilters(invoices: InvoiceSummary[]) {
     return Array.from(map.entries()).map(([code, name]) => ({ code, name }));
   }, [invoices]);
 
+  // Extract unique suppliers list for dropdown
+  const uniqueSuppliers = useMemo(() => {
+    const set = new Set<string>();
+    invoices.forEach((inv) => {
+      if (inv.supplier_names) {
+        inv.supplier_names.split(",").forEach((s) => {
+          const trimmed = s.trim();
+          if (trimmed) set.add(trimmed);
+        });
+      }
+    });
+    return Array.from(set).sort();
+  }, [invoices]);
+
   const filteredInvoices = useMemo(() => {
     return invoices.filter((inv) => {
-      // 1. Search Query Filter (Invoice No, Customer Name, Customer Code)
+      // 1. Search Query Filter (Invoice No, Customer Name, Customer Code, Part No, Description, Supplier)
       if (filters.searchQuery.trim() !== "") {
         const q = filters.searchQuery.toLowerCase();
         const matchesInvoice = inv.invoice_number.toLowerCase().includes(q);
         const matchesName = inv.customer_name.toLowerCase().includes(q);
         const matchesCode = inv.customer_code.toLowerCase().includes(q);
-        if (!matchesInvoice && !matchesName && !matchesCode) {
+        const matchesPartNo = inv.part_codes ? inv.part_codes.toLowerCase().includes(q) : false;
+        const matchesDesc = inv.part_descriptions ? inv.part_descriptions.toLowerCase().includes(q) : false;
+        const matchesSupplier = inv.supplier_names ? inv.supplier_names.toLowerCase().includes(q) : false;
+        if (!matchesInvoice && !matchesName && !matchesCode && !matchesPartNo && !matchesDesc && !matchesSupplier) {
           return false;
         }
       }
@@ -58,7 +76,14 @@ export function useRegisterFilters(invoices: InvoiceSummary[]) {
         }
       }
 
-      // 4. Date Range Filter
+      // 4. Supplier Filter
+      if (filters.supplierFilter && filters.supplierFilter !== "ALL") {
+        if (!inv.supplier_names || !inv.supplier_names.toLowerCase().includes(filters.supplierFilter.toLowerCase())) {
+          return false;
+        }
+      }
+
+      // 5. Date Range Filter
       if (filters.dateRange.from) {
         if (inv.invoice_date < filters.dateRange.from) return false;
       }
@@ -66,7 +91,7 @@ export function useRegisterFilters(invoices: InvoiceSummary[]) {
         if (inv.invoice_date > filters.dateRange.to) return false;
       }
 
-      // 5. Value Range Filter
+      // 6. Value Range Filter
       if (filters.valueRange.min !== null) {
         if (inv.total_value < filters.valueRange.min) return false;
       }
@@ -88,6 +113,10 @@ export function useRegisterFilters(invoices: InvoiceSummary[]) {
 
   const setCustomerFilter = (customerCode: string) => {
     setFilters((prev) => ({ ...prev, customerFilter: customerCode }));
+  };
+
+  const setSupplierFilter = (supplierName: string) => {
+    setFilters((prev) => ({ ...prev, supplierFilter: supplierName }));
   };
 
   const setDateRange = (range: Partial<DateRangeFilter>) => {
@@ -116,9 +145,11 @@ export function useRegisterFilters(invoices: InvoiceSummary[]) {
     filters,
     filteredInvoices,
     uniqueCustomers,
+    uniqueSuppliers,
     setSearchQuery,
     setStatusFilter,
     setCustomerFilter,
+    setSupplierFilter,
     setDateRange,
     setMinMaxValue,
     resetFilters,

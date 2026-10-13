@@ -130,6 +130,9 @@ pub fn run() {
             commands::customer_revision_commands::cancel_customer_debit_note,
             commands::customer_revision_commands::record_customer_debit_note_payment,
             commands::customer_revision_commands::get_customer_debit_note_reports,
+            // Part No & Description Search Module
+            commands::part_commands::search_parts,
+            commands::part_commands::get_part_invoice_history,
         ])
         .run(tauri::generate_context!())
 

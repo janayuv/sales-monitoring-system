@@ -282,6 +282,54 @@ export const InvoiceGridTable: React.FC<Props> = ({
                       </td>
                     )}
 
+                    {/* Part No(s) */}
+                    {isColVisible("part_codes") && (
+                      <td className={rowPaddingClass}>
+                        {inv.part_codes ? (
+                          <div
+                            className="font-mono text-xs text-[var(--ember-text-primary)] truncate max-w-[200px]"
+                            title={inv.part_codes}
+                          >
+                            {inv.part_codes}
+                          </div>
+                        ) : (
+                          <span className="text-[var(--ember-text-muted)] italic text-[11px]">-</span>
+                        )}
+                      </td>
+                    )}
+
+                    {/* Part Description */}
+                    {isColVisible("part_descriptions") && (
+                      <td className={rowPaddingClass}>
+                        {inv.part_descriptions ? (
+                          <div
+                            className="text-xs text-[var(--ember-text-secondary)] truncate max-w-[240px]"
+                            title={inv.part_descriptions}
+                          >
+                            {inv.part_descriptions}
+                          </div>
+                        ) : (
+                          <span className="text-[var(--ember-text-muted)] italic text-[11px]">-</span>
+                        )}
+                      </td>
+                    )}
+
+                    {/* Supplier Names */}
+                    {isColVisible("supplier_names") && (
+                      <td className={rowPaddingClass}>
+                        {inv.supplier_names ? (
+                          <div
+                            className="text-xs text-[var(--ember-text-secondary)] truncate max-w-[200px]"
+                            title={inv.supplier_names}
+                          >
+                            {inv.supplier_names}
+                          </div>
+                        ) : (
+                          <span className="text-[var(--ember-text-muted)] italic text-[11px]">-</span>
+                        )}
+                      </td>
+                    )}
+
                     {/* Taxable Amount */}
                     {isColVisible("total_taxable") && (
                       <td className={`${rowPaddingClass} text-right font-mono font-medium text-[var(--ember-text-primary)]`}>

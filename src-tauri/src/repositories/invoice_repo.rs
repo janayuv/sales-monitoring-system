@@ -133,7 +133,10 @@ impl InvoiceRepository for SqliteInvoiceRepository {
         let mut query = "
             SELECT i.invoice_number, i.invoice_date, c.customer_code, c.report_name AS customer_name,
                    i.total_taxable, (i.total_cgst + i.total_sgst + i.total_igst) as total_tax,
-                   i.total_value, i.status
+                   i.total_value, i.status,
+                   (SELECT GROUP_CONCAT(DISTINCT ii.part_code) FROM invoice_items ii WHERE ii.invoice_number = i.invoice_number) AS part_codes,
+                   (SELECT GROUP_CONCAT(DISTINCT COALESCE(it.part_name, ii.part_code)) FROM invoice_items ii LEFT JOIN items it ON ii.part_code = it.part_code WHERE ii.invoice_number = i.invoice_number) AS part_descriptions,
+                   (SELECT GROUP_CONCAT(DISTINCT s.supplier_name) FROM invoice_items ii JOIN items it ON ii.part_code = it.part_code JOIN suppliers s ON it.supplier_id = s.id WHERE ii.invoice_number = i.invoice_number) AS supplier_names
             FROM invoices i
             JOIN customers c ON i.customer_id = c.id
         "
@@ -167,6 +170,9 @@ impl InvoiceRepository for SqliteInvoiceRepository {
                 total_tax: row.get(5)?,
                 total_value: row.get(6)?,
                 status: row.get(7)?,
+                part_codes: row.get(8).ok(),
+                part_descriptions: row.get(9).ok(),
+                supplier_names: row.get(10).ok(),
             })
         };
 

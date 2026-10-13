@@ -29,9 +29,11 @@ export function useRegisterTable(
     filters,
     filteredInvoices,
     uniqueCustomers,
+    uniqueSuppliers,
     setSearchQuery,
     setStatusFilter,
     setCustomerFilter,
+    setSupplierFilter,
     setDateRange,
     setMinMaxValue,
     resetFilters,
@@ -310,6 +312,7 @@ export function useRegisterTable(
     sortedInvoices,
     paginatedInvoices: paginatedItems,
     uniqueCustomers,
+    uniqueSuppliers,
 
     // States & Preferences
     filters,
@@ -334,10 +337,11 @@ export function useRegisterTable(
     filteredSummary,
     kpiMetrics,
 
-    // Actions
+    // Filter Actions
     setSearchQuery,
     setStatusFilter,
     setCustomerFilter,
+    setSupplierFilter,
     setDateRange,
     setMinMaxValue,
     resetFilters,

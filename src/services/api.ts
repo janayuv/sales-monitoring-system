@@ -44,6 +44,8 @@ import { HsnInvoiceBreakdownRow } from "../types/bindings/HsnInvoiceBreakdownRow
 import { HsnGrandTotals } from "../types/bindings/HsnGrandTotals";
 import { ReportResult } from "../types/bindings/ReportResult";
 import { CustomerPartRow } from "../types/bindings/CustomerPartRow";
+import { PartSearchResult } from "../types/bindings/PartSearchResult";
+import { PartInvoiceHistoryRow } from "../types/bindings/PartInvoiceHistoryRow";
 
 export type {
   HsnReportFilter,
@@ -996,5 +998,44 @@ export class ApiService {
       dateTo: dateTo || null,
     });
   }
+
+  /**
+   * Search parts catalog and sales summary by part number, description, or HSN code,
+   * optionally filtered by supplier, start date, and end date.
+   */
+  static async searchParts(
+    query?: string,
+    supplierId?: number | null,
+    startDate?: string | null,
+    endDate?: string | null,
+    limit?: number
+  ): Promise<PartSearchResult[]> {
+    return await invoke<PartSearchResult[]>("search_parts", {
+      query: query || null,
+      supplierId: supplierId ?? null,
+      startDate: startDate || null,
+      endDate: endDate || null,
+      limit: limit || null,
+    });
+  }
+
+  /**
+   * Get complete invoice sales history for a specific part code,
+   * optionally filtered by date range.
+   */
+  static async getPartInvoiceHistory(
+    partCode: string,
+    startDate?: string | null,
+    endDate?: string | null,
+    limit?: number
+  ): Promise<PartInvoiceHistoryRow[]> {
+    return await invoke<PartInvoiceHistoryRow[]>("get_part_invoice_history", {
+      partCode,
+      startDate: startDate || null,
+      endDate: endDate || null,
+      limit: limit || null,
+    });
+  }
 }
+
 

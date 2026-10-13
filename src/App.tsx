@@ -35,7 +35,10 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Maximize2,
-  FolderTree
+  FolderTree,
+  FileCheck2,
+  ClipboardCheck,
+  Search,
 } from "lucide-react";
 import { ApiService } from "./services/api";
 import { CustomerDebitNotesTab } from "./components/CustomerDebitNotes/CustomerDebitNotesTab";
@@ -43,6 +46,9 @@ import { CategoryWiseReportTab } from "./components/CategoryReport/CategoryWiseR
 import { HsnWiseReportTab } from "./components/HsnReport/HsnWiseReportTab";
 import { ImportWizardTab } from "./components/ImportWizard/ImportWizardTab";
 import { Gstr1AuditTab } from "./components/Gstr1Audit/Gstr1AuditTab";
+import { EInvoiceAuditTab } from "./components/EInvoiceAudit/EInvoiceAuditTab";
+import { ProfessionalAuditTab } from "./components/ProfessionalAudit/ProfessionalAuditTab";
+import { PartSearchTab } from "./components/PartSearch/PartSearchTab";
 
 
 import { ImportTemplateRow } from "./types/bindings/ImportTemplateRow";
@@ -111,7 +117,7 @@ function App() {
   }, []);
 
   // Navigation & Core States
-  const [activeTab, setActiveTab] = useState<"dashboard" | "import" | "registers" | "customer_matching" | "cust_debit_notes" | "revisions" | "notes" | "reports" | "gstr1_audit" | "settings">("dashboard");
+  const [activeTab, setActiveTab] = useState<"dashboard" | "import" | "registers" | "part_search" | "customer_matching" | "cust_debit_notes" | "revisions" | "notes" | "reports" | "gstr1_audit" | "einvoice_audit" | "professional_audit" | "settings">("dashboard");
 
   const [companyCode, setCompanyCode] = useState<string>(() => {
     return localStorage.getItem("active_company_code") || "DEMO";
@@ -308,7 +314,12 @@ function App() {
   // Reload lists on navigation
   useEffect(() => {
     if (isConnected) {
-      if (activeTab === "registers") {
+      if (
+        activeTab === "registers" ||
+        activeTab === "gstr1_audit" ||
+        activeTab === "einvoice_audit" ||
+        activeTab === "professional_audit"
+      ) {
         loadInvoices();
       } else if (activeTab === "revisions") {
         loadRevisions();
@@ -904,7 +915,10 @@ function App() {
             {[
               { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
               { id: "registers", label: "Outward Registers", icon: FileSpreadsheet },
+              { id: "part_search", label: "Part & Item Search", icon: Search },
               { id: "gstr1_audit", label: "GSTR-1 Audit & Recon", icon: ShieldCheck },
+              { id: "einvoice_audit", label: "E-Invoice Matching", icon: FileCheck2 },
+              { id: "professional_audit", label: "Professional Audit", icon: ClipboardCheck },
               { id: "customer_matching", label: "Customer Master", icon: Users },
               { id: "cust_debit_notes", label: "Customer Debit Notes", icon: FileText },
               { id: "revisions", label: "Price Revisions", icon: Percent },
@@ -1003,6 +1017,7 @@ function App() {
               <h2 className="text-base font-bold font-serif text-[var(--ember-text-primary)]">
               {activeTab === "dashboard" && "Dashboard Overview"}
               {activeTab === "registers" && "Sales Invoice Registers"}
+              {activeTab === "part_search" && "Part & Item Search Catalog"}
               {activeTab === "revisions" && "Supplier Price Revisions Tracker"}
               {activeTab === "notes" && "Debit & Credit Adjustment Notes"}
               {activeTab === "reports" && "Reports & Export Center"}
@@ -1095,8 +1110,28 @@ function App() {
             />
           )}
 
+          {activeTab === "part_search" && (
+            <PartSearchTab onOpenInvoice={handleOpenDetails} />
+          )}
+
           {activeTab === "gstr1_audit" && (
             <Gstr1AuditTab
+              invoices={invoices}
+              companyCode={companyCode}
+              companyName={companyCode === "DEMO" ? "Demonstration Enterprise Ltd" : companyCode}
+            />
+          )}
+
+          {activeTab === "einvoice_audit" && (
+            <EInvoiceAuditTab
+              invoices={invoices}
+              companyCode={companyCode}
+              companyName={companyCode === "DEMO" ? "Demonstration Enterprise Ltd" : companyCode}
+            />
+          )}
+
+          {activeTab === "professional_audit" && (
+            <ProfessionalAuditTab
               invoices={invoices}
               companyCode={companyCode}
               companyName={companyCode === "DEMO" ? "Demonstration Enterprise Ltd" : companyCode}

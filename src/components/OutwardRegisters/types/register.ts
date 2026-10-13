@@ -37,6 +37,7 @@ export interface TableFilters {
   searchQuery: string;
   statusFilter: StatusType;
   customerFilter: string;
+  supplierFilter?: string;
   dateRange: DateRangeFilter;
   valueRange: ValueRangeFilter;
 }

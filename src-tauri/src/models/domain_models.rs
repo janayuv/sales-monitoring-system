@@ -163,6 +163,57 @@ pub struct InvoiceSummary {
     pub total_tax: f64,
     pub total_value: f64,
     pub status: String,
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub part_codes: Option<String>,
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub part_descriptions: Option<String>,
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub supplier_names: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
+#[ts(export, export_to = "../../src/types/bindings/PartSearchResult.ts")]
+pub struct PartSearchResult {
+    pub part_code: String,
+    pub part_name: String,
+    pub hsn_code: String,
+    pub uom_code: String,
+    pub default_gst_rate: f64,
+    pub total_quantity_sold: f64,
+    pub total_sales_value: f64,
+    pub invoice_count: u32,
+    pub customer_count: u32,
+    pub last_sold_date: Option<String>,
+    pub last_sold_rate: Option<f64>,
+    #[ts(optional = nullable)]
+    pub supplier_id: Option<i64>,
+    #[ts(optional = nullable)]
+    pub supplier_name: Option<String>,
+    #[ts(optional = nullable)]
+    pub supplier_code: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, TS)]
+#[ts(export, export_to = "../../src/types/bindings/PartInvoiceHistoryRow.ts")]
+pub struct PartInvoiceHistoryRow {
+    pub invoice_number: String,
+    pub invoice_date: String,
+    pub customer_code: String,
+    pub customer_name: String,
+    pub quantity: f64,
+    pub rate_pre_unit: f64,
+    pub assessable_value: f64,
+    pub cgst_amount: f64,
+    pub sgst_amount: f64,
+    pub igst_amount: f64,
+    pub total_value: f64,
+    pub status: String,
+    pub hsn_code: Option<String>,
+    #[ts(optional = nullable)]
+    pub supplier_name: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, TS)]
