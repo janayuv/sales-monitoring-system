@@ -1,31 +1,12 @@
-# Logs
-logs
-*.log
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-pnpm-debug.log*
-lerna-debug.log*
-
-node_modules
-dist
-dist-ssr
-*.local
-
-# Rust build artifacts & local databases
-/src-tauri/target
+bin/
+*.exe
+*.syso
 *.db
-
-# Superpowers SDD scratch
-.superpowers/
-
-# Editor directories and files
-.vscode/*
-!.vscode/extensions.json
-.idea
-.DS_Store
-*.suo
-*.ntvs*
-*.njsproj
-*.sln
-*.sw?
+*.db-wal
+*.db-shm
+*.smsbak
+frontend/node_modules/
+frontend/dist/
+frontend/bindings/
+frontend/test-results/
+frontend/playwright-report/

@@ -1,12 +1,10 @@
-name: "CI Pipeline"
+name: "CI Pipeline (Windows)"
 
 on:
   push:
-    branches:
-      - main
+    branches: [ main ]
   pull_request:
-    branches:
-      - main
+    branches: [ main ]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -14,46 +12,56 @@ concurrency:
 
 jobs:
   validate:
-    name: Lint, Test & Verify Compile
+    name: Build, Race Tests, Frontend & Windows Installers
     runs-on: windows-latest
 
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: '22'
           cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
 
-      - name: Install Rust Stable
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Cargo Dependencies
-        uses: swatinem/rust-cache@v2
+      - name: Setup Go 1.26
+        uses: actions/setup-go@v5
         with:
-          workspaces: "./src-tauri -> target"
+          go-version: '1.26.x'
+          cache: true
 
       - name: Install Frontend Dependencies
+        working-directory: frontend
         run: npm ci
 
-      - name: Verify TypeScript & Frontend Build
+      - name: TypeScript & Vite Production Build
+        working-directory: frontend
         run: npm run build
 
-      - name: Verify Rust Clippy & Compilation
-        run: |
-          cd src-tauri
-          cargo clippy -- -D warnings
-          cargo check
+      - name: Run Frontend Vitest Suite
+        working-directory: frontend
+        run: npm run test
 
-      - name: Cargo Audit Dependency Scan
-        uses: rustsec/audit-check@v1.4.1
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-        continue-on-error: true
-
-      - name: Run Rust Backend Tests
+      - name: Run Playwright E2E Verification
+        working-directory: frontend
         run: |
-          cd src-tauri
-          cargo test
+          npx playwright install chromium
+          npx playwright test
+
+      - name: Run Go Race Detector & Integration Tests
+        env:
+          CGO_ENABLED: "1"
+        run: go test -count=1 -race -v ./backend/...
+
+      - name: Build Production Binary & Windows Installers (.exe & .msi)
+        shell: pwsh
+        run: ./scripts/build-installers.ps1 -Version "2.0.0" -BuildNumber "${{ github.run_number }}"
+
+      - name: Verify Installer Artifacts Exist
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "bin/SalesMonitoringSystemNext.exe")) { throw "Missing EXE" }
+          if (-not (Test-Path "bin/SalesMonitoringSystemNext-2.0.0-setup.exe")) { throw "Missing NSIS setup.exe" }
+          if (-not (Test-Path "bin/SalesMonitoringSystemNext-2.0.0-x64.msi")) { throw "Missing WiX MSI" }

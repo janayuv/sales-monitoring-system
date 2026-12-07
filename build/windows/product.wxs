@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <?ifndef AppVersion ?>
+    <?define AppVersion = "2.0.0" ?>
+  <?endif?>
+  <?ifndef ExeSource ?>
+    <?define ExeSource = "..\..\bin\SalesMonitoringSystemNext.exe" ?>
+  <?endif?>
+
+  <Product Id="*"
+           Name="Sales Monitoring System Next"
+           Language="1033"
+           Version="$(var.AppVersion)"
+           Manufacturer="Janayuv Engineering"
+           UpgradeCode="D4B8C9F2-7A1E-4D62-9C35-2F8A1E4D7C90">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" Platform="x64" />
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Sales Monitoring System Next is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <!-- Check Microsoft Edge WebView2 Evergreen Runtime -->
+    <Property Id="WEBVIEW2_MACHINE">
+      <RegistrySearch Id="WebView2Machine" Root="HKLM"
+                      Key="SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+                      Name="pv" Type="raw" />
+    </Property>
+    <Property Id="WEBVIEW2_USER">
+      <RegistrySearch Id="WebView2User" Root="HKCU"
+                      Key="SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+                      Name="pv" Type="raw" />
+    </Property>
+    <Condition Message="Microsoft Edge WebView2 Runtime is required to run Sales Monitoring System Next.">
+      <![CDATA[Installed OR WEBVIEW2_MACHINE OR WEBVIEW2_USER]]>
+    </Condition>
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLFOLDER" Name="Sales Monitoring System Next" />
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="ApplicationProgramsFolder" Name="Sales Monitoring System Next" />
+      </Directory>
+    </Directory>
+
+    <DirectoryRef Id="INSTALLFOLDER">
+      <Component Id="MainExecutableComponent" Guid="8E51A4D9-3C77-46F8-91A2-4C6E7F2D9B11" Win64="yes">
+        <File Id="SalesMonitoringSystemNextEXE" Name="SalesMonitoringSystemNext.exe"
+              Source="$(var.ExeSource)" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="ApplicationProgramsFolder">
+      <Component Id="ApplicationShortcutComponent" Guid="B7F2D8A3-91C4-40E6-8D3F-1A9C6B2E5D77" Win64="yes">
+        <Shortcut Id="ApplicationStartMenuShortcut"
+                  Name="Sales Monitoring System Next"
+                  Description="Enterprise GST Sales Monitoring &amp; Compliance"
+                  Target="[#SalesMonitoringSystemNextEXE]"
+                  WorkingDirectory="INSTALLFOLDER" />
+        <RemoveFolder Id="CleanApplicationProgramsFolder" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\Janayuv\SalesMonitoringSystemNext"
+                       Name="installed" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <Feature Id="ProductFeature" Title="Sales Monitoring System Next" Level="1">
+      <ComponentRef Id="MainExecutableComponent" />
+      <ComponentRef Id="ApplicationShortcutComponent" />
+    </Feature>
+  </Product>
+</Wix>
