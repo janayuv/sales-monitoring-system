@@ -1083,8 +1083,8 @@ pub fn simulate_customer_debit_note_recovery(
 /// Generate Customer Debit Note & Annexure inside a SINGLE database transaction
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub fn generate_customer_debit_note(
-    state: State<'_, DbState>,
+pub fn generate_customer_debit_note_inner(
+    conn: &mut rusqlite::Connection,
     customer_id: i64,
     revision_id: Option<i64>,
     period_from: String,
@@ -1104,12 +1104,6 @@ pub fn generate_customer_debit_note(
             message: "Cannot generate debit note with zero selected items".to_string(),
         });
     }
-
-    let mut conn_guard = state.conn.lock().map_err(|e| AppError::Internal(format!("lock: {e}")))?;
-    let conn = conn_guard.as_mut().ok_or_else(|| AppError::Db {
-        code: "ERR_DB_002".to_string(),
-        message: "No active database connection profile".to_string(),
-    })?;
 
     // Idempotency check
     if let Some(ref ikey) = idempotency_key {
@@ -1420,6 +1414,47 @@ pub fn generate_customer_debit_note(
         frozen_customer_state: cust_state,
         frozen_customer_country: Some("India".to_string()),
     })
+}
+
+/// Generate Customer Debit Note & Annexure inside a SINGLE database transaction
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn generate_customer_debit_note(
+    state: State<'_, DbState>,
+    customer_id: i64,
+    revision_id: Option<i64>,
+    period_from: String,
+    period_to: String,
+    debit_note_date: String,
+    reference: Option<String>,
+    currency: String,
+    exchange_rate: f64,
+    remarks: Option<String>,
+    idempotency_key: Option<String>,
+    user_name: String,
+    items: Vec<CustomerDebitNoteInvoiceMapRow>,
+) -> Result<CustomerDebitNoteRow, AppError> {
+    let mut conn_guard = state.conn.lock().map_err(|e| AppError::Internal(format!("lock: {e}")))?;
+    let conn = conn_guard.as_mut().ok_or_else(|| AppError::Db {
+        code: "ERR_DB_002".to_string(),
+        message: "No active database connection profile".to_string(),
+    })?;
+
+    generate_customer_debit_note_inner(
+        conn,
+        customer_id,
+        revision_id,
+        period_from,
+        period_to,
+        debit_note_date,
+        reference,
+        currency,
+        exchange_rate,
+        remarks,
+        idempotency_key,
+        user_name,
+        items,
+    )
 }
 
 /// Fetch list of generated Customer Debit Notes
@@ -2593,6 +2628,82 @@ mod tests {
         assert_eq!(header.id, Some(rev_id));
         assert_eq!(detail_items.len(), 1);
         assert_eq!(detail_items[0].difference, 15.0);
+    }
+
+    #[test]
+    fn test_generate_customer_debit_note_without_revision_id() {
+        let mut conn = setup_customer_revision_db();
+        conn.execute(
+            "INSERT INTO invoices (invoice_number, invoice_date, customer_id, financial_year_id, total_taxable, total_cgst, total_sgst, total_igst, total_value, status)
+             VALUES ('INV-001', '2026-05-10', 1, 1, 1000.0, 90.0, 90.0, 0.0, 1180.0, 'Imported')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO invoice_items (id, invoice_number, part_code, quantity, rate_pre_unit, assessable_value, cgst_rate, cgst_amount, sgst_rate, sgst_amount, igst_rate, igst_amount, total_value, hsn_code)
+             VALUES (1, 'INV-001', 'PART-01', 10.0, 100.0, 1000.0, 9.0, 90.0, 9.0, 90.0, 0.0, 0.0, 1180.0, '8708')",
+            [],
+        )
+        .unwrap();
+
+        let items = vec![CustomerDebitNoteInvoiceMapRow {
+            id: None,
+            debit_note_id: 0,
+            invoice_id: 1,
+            invoice_number: "INV-001".to_string(),
+            invoice_date: "2026-05-10".to_string(),
+            invoice_item_id: 1,
+            part_code: "PART-01".to_string(),
+            quantity: 10.0,
+            recovered_qty: 10.0,
+            balance_qty: 0.0,
+            recovery_percentage: 100.0,
+            recovered_value_percentage: 100.0,
+            rate_pre_unit: 100.0,
+            new_price: 110.0,
+            difference: 10.0,
+            assessable_difference: 100.0,
+            cgst_rate: 9.0,
+            cgst_amount: 9.0,
+            sgst_rate: 9.0,
+            sgst_amount: 9.0,
+            igst_rate: 0.0,
+            igst_amount: 0.0,
+            cess_amount: 0.0,
+            hsn_code: "8708".to_string(),
+            gst_type: "INTRASTATE".to_string(),
+            total_difference: 118.0,
+            currency: "INR".to_string(),
+            exchange_rate: 1.0,
+            foreign_total_difference: 118.0,
+            status: "Draft".to_string(),
+            frozen_part_number: "PART-01".to_string(),
+            frozen_part_description: "Brake Shoe".to_string(),
+            frozen_part_uom: "NOS".to_string(),
+            frozen_part_hsn: "8708".to_string(),
+            frozen_part_drawing_revision: None,
+        }];
+
+        let res = generate_customer_debit_note_inner(
+            &mut conn,
+            1,
+            None,
+            "2026-05-01".to_string(),
+            "2026-05-31".to_string(),
+            "2026-06-01".to_string(),
+            Some("REF-1".to_string()),
+            "INR".to_string(),
+            1.0,
+            Some("Wizard generation without standalone revision".to_string()),
+            Some("idem-1".to_string()),
+            "Admin User".to_string(),
+            items,
+        );
+
+        let dn = res.expect("Debit note generation with revision_id = None should succeed");
+        assert_eq!(dn.debit_note_no, "CDN00001");
+        assert_eq!(dn.total_taxable, 100.0);
+        assert_eq!(dn.total_value, 118.0);
     }
 }
 

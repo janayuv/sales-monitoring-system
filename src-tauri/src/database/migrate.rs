@@ -743,6 +743,48 @@ pub fn get_migrations() -> Vec<Migration> {
                 ALTER TABLE customer_price_revisions ADD COLUMN workflow_version TEXT NOT NULL DEFAULT '1.0';
             ",
         },
+        Migration {
+            version: 16,
+            description: "Allow nullable revision_id on customer_recovery_cases for standalone debit note generation",
+            rebuild: true,
+            sql: "
+                CREATE TABLE customer_recovery_cases_new (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    uuid TEXT NOT NULL UNIQUE,
+                    company_id INTEGER NOT NULL DEFAULT 1,
+                    case_no TEXT NOT NULL UNIQUE,
+                    customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE RESTRICT,
+                    revision_id INTEGER REFERENCES customer_price_revisions(id) ON DELETE RESTRICT,
+                    financial_year_id INTEGER NOT NULL REFERENCES financial_years(id) ON DELETE RESTRICT,
+                    period_from TEXT NOT NULL,
+                    period_to TEXT NOT NULL CHECK(period_to >= period_from),
+                    total_invoices INTEGER NOT NULL DEFAULT 0 CHECK(total_invoices >= 0),
+                    total_quantity REAL NOT NULL DEFAULT 0.0 CHECK(total_quantity >= 0),
+                    total_recoverable_amount INTEGER NOT NULL DEFAULT 0 CHECK(total_recoverable_amount >= 0),
+                    recovered_amount INTEGER NOT NULL DEFAULT 0 CHECK(recovered_amount >= 0),
+                    balance_amount INTEGER NOT NULL DEFAULT 0 CHECK(balance_amount >= 0),
+                    status TEXT NOT NULL DEFAULT 'Open' CHECK(status IN ('Open', 'Partial_Recovered', 'Fully_Recovered', 'Closed', 'Cancelled')),
+                    remarks TEXT,
+                    created_by TEXT NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );
+                INSERT INTO customer_recovery_cases_new (
+                    id, uuid, company_id, case_no, customer_id, revision_id,
+                    financial_year_id, period_from, period_to, total_invoices, total_quantity,
+                    total_recoverable_amount, recovered_amount, balance_amount, status, remarks,
+                    created_by, created_at, updated_at
+                )
+                SELECT
+                    id, uuid, company_id, case_no, customer_id, revision_id,
+                    financial_year_id, period_from, period_to, total_invoices, total_quantity,
+                    total_recoverable_amount, recovered_amount, balance_amount, status, remarks,
+                    created_by, created_at, updated_at
+                FROM customer_recovery_cases;
+                DROP TABLE customer_recovery_cases;
+                ALTER TABLE customer_recovery_cases_new RENAME TO customer_recovery_cases;
+            ",
+        },
     ]
 }
 
