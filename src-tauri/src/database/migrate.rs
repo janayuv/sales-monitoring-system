@@ -729,6 +729,20 @@ pub fn get_migrations() -> Vec<Migration> {
                 CREATE INDEX IF NOT EXISTS idx_invoice_items_hsn ON invoice_items(hsn_code);
             ",
         },
+        Migration {
+            version: 15,
+            description: "Add missing audit/reference columns to customer_price_history and customer_price_revisions",
+            rebuild: false,
+            sql: "
+                ALTER TABLE customer_price_history ADD COLUMN difference REAL NOT NULL DEFAULT 0.0;
+                UPDATE customer_price_history SET difference = new_price - old_price;
+                ALTER TABLE customer_price_revisions ADD COLUMN uuid TEXT;
+                UPDATE customer_price_revisions SET uuid = 'rev-' || id WHERE uuid IS NULL;
+                ALTER TABLE customer_price_revisions ADD COLUMN customer_reference TEXT;
+                ALTER TABLE customer_price_revisions ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
+                ALTER TABLE customer_price_revisions ADD COLUMN workflow_version TEXT NOT NULL DEFAULT '1.0';
+            ",
+        },
     ]
 }
 
@@ -1280,7 +1294,8 @@ mod tests {
         run_migrations(&mut conn).unwrap();
 
         let count: i64 = conn.query_row("SELECT COUNT(*) FROM schema_migrations", [], |r| r.get(0)).unwrap();
-        assert_eq!(count, 14, "All 14 migrations should be logged in schema_migrations");
+        let expected_count = get_migrations().len() as i64;
+        assert_eq!(count, expected_count, "All migrations should be logged in schema_migrations");
 
         let null_checksums: i64 = conn.query_row("SELECT COUNT(*) FROM schema_migrations WHERE checksum_sha256 IS NULL OR TRIM(checksum_sha256) = ''", [], |r| r.get(0)).unwrap();
         assert_eq!(null_checksums, 0, "No migration should have null/empty checksum");

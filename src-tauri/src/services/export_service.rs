@@ -8,11 +8,8 @@ pub trait Exporter: Send + Sync {
     fn export(&self, data: &[TallyExportRow], output_path: &str) -> Result<u32, AppError>;
 }
 
-/// Tally Excel Exporter — produces split multi-rate Excel templates.
-///
-/// Multi-rate invoices (e.g. an invoice with 0% and 18% GST items) are split
-/// into separate voucher rows. The first rate uses the raw invoice number,
-/// subsequent rates append alphabetical suffixes (A, B, C…).
+/// Tally Excel Exporter — consolidates all items per invoice into a single
+/// voucher row using `TallyExcelExporter::split_multi_rate`.
 pub struct TallyExcelExporter;
 
 impl TallyExcelExporter {
@@ -400,6 +397,15 @@ impl Exporter for StandardExcelExporter {
 /// CSV Exporter — writes fast flat CSV text streams.
 pub struct CsvExporter;
 
+pub fn format_csv_cell(value: &str) -> String {
+    let neutralized = if value.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{}", value)
+    } else {
+        value.to_string()
+    };
+    format!("\"{}\"", neutralized.replace('"', "\"\""))
+}
+
 impl Exporter for CsvExporter {
     fn format_name(&self) -> &str {
         "CSV"
@@ -421,11 +427,25 @@ impl Exporter for CsvExporter {
         for row in data {
             writeln!(
                 writer,
-                "\"{}\",\"{}\",\"{}\",\"{}\",\"{}\",\"{}\",\"{}\",\"{}\",{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},\"{}\",{:.2}",
-                row.cust_code, row.cust_name, row.inv_date, row.re_type, row.inv_no,
-                row.part_code, row.part_name, row.tariff, row.qty, row.bas_price,
-                row.ass_val, row.cgst, row.sgst, row.igst, row.amot,
-                row.inv_val, row.igst_yes_no, row.percentage,
+                "{},{},{},{},{},{},{},{},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{},{:.2}",
+                format_csv_cell(&row.cust_code),
+                format_csv_cell(&row.cust_name),
+                format_csv_cell(&row.inv_date),
+                format_csv_cell(&row.re_type),
+                format_csv_cell(&row.inv_no),
+                format_csv_cell(&row.part_code),
+                format_csv_cell(&row.part_name),
+                format_csv_cell(&row.tariff),
+                row.qty,
+                row.bas_price,
+                row.ass_val,
+                row.cgst,
+                row.sgst,
+                row.igst,
+                row.amot,
+                row.inv_val,
+                format_csv_cell(&row.igst_yes_no),
+                row.percentage,
             )?;
         }
 
@@ -707,5 +727,28 @@ mod tests {
 
         assert_eq!(row_count, 95);
         std::fs::remove_file(path_str).ok();
+    }
+
+    #[test]
+    fn test_csv_exporter_escapes_quotes_and_neutralizes_formulas() {
+        let mut row = make_row("=INV\"01", "+PART@1", 18.0, 100.0);
+        row.cust_name = "Acme \"Quoted\" =Motors".to_string();
+        row.part_name = "-Dangerous @Part".to_string();
+
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!("test_csv_sanitize_{}.csv", std::process::id()));
+        let path_str = path.to_str().unwrap();
+
+        let exporter = CsvExporter;
+        let count = exporter.export(&[row], path_str).unwrap();
+        assert_eq!(count, 1);
+
+        let content = std::fs::read_to_string(path_str).unwrap();
+        std::fs::remove_file(path_str).ok();
+
+        assert!(content.contains("\"Acme \"\"Quoted\"\" =Motors\""), "Embedded quotes must be doubled: {content}");
+        assert!(content.contains("\"'=INV\"\"01\""), "Formula prefix '=' and quote must be neutralized: {content}");
+        assert!(content.contains("\"'+PART@1\""), "Formula prefix '+' must be neutralized: {content}");
+        assert!(content.contains("\"'-Dangerous @Part\""), "Formula prefix '-' must be neutralized: {content}");
     }
 }

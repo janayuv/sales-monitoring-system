@@ -1,5 +1,4 @@
 use std::time::Instant;
-use rusqlite::params;
 use crate::reports::common::{ReportContext, ReportError, ReportMetadata, ReportResult};
 use crate::reports::constants::{HSN_REPORT_NAME, HSN_REPORT_VERSION};
 use crate::reports::query_builder::ReportQueryBuilder;
@@ -124,7 +123,7 @@ impl HsnReportService {
 
         // 5. Build Report Metadata
         let total_records = rows.len() as u32;
-        let total_pages = if total_records == 0 { 1 } else { (total_records + page_size - 1) / page_size };
+        let total_pages = if total_records == 0 { 1 } else { total_records.div_ceil(page_size) };
         let filter_hash = format!("{:?}", filter);
 
         let metadata = ReportMetadata {
@@ -145,11 +144,7 @@ impl HsnReportService {
             "HSN Report generated: {} rows returned in {} ms for user {}",
             total_records, elapsed_ms, user
         );
-
-        let _ = ctx.conn.execute(
-            "INSERT INTO audit_log (event_type, table_name, record_id, changed_by, old_values, new_values) VALUES (?, ?, ?, ?, ?, ?)",
-            params!["REPORT_GENERATED", "invoices", "hsn_sales_report", user, Option::<String>::None, details],
-        );
+        crate::reports::common::record_report_audit(ctx, "hsn_sales_report", &details)?;
 
         Ok(ReportResult {
             metadata,

@@ -15,7 +15,9 @@ import {
   CheckCircle,
 } from "lucide-react";
 import { ApiService, CompanyProfilePayload } from "../../services/api";
+import { useToast } from "../../context/ToastContext";
 import { CompanyProfileRow } from "../../types/bindings/CompanyProfileRow";
+import { formatErrorMessage, isDbNotConnectedError } from "../../utils/errorUtils";
 
 const EMPTY: CompanyProfilePayload = {
   company_name: null,
@@ -49,7 +51,16 @@ function toPayload(r: CompanyProfileRow): CompanyProfilePayload {
   };
 }
 
-export default function CompanyProfileForm() {
+export interface CompanyProfileFormProps {
+  isConnected?: boolean;
+  companyCode?: string;
+}
+
+export default function CompanyProfileForm({
+  isConnected = true,
+  companyCode = "",
+}: CompanyProfileFormProps) {
+  const toast = useToast();
   const [form, setForm] = useState<CompanyProfilePayload>(EMPTY);
   const [saving, setSaving] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
@@ -58,13 +69,20 @@ export default function CompanyProfileForm() {
     try {
       setForm(toPayload(await ApiService.getCompanyProfile()));
     } catch (err) {
-      console.error(err);
+      if (!isDbNotConnectedError(err)) {
+        console.error("Failed to load company profile:", formatErrorMessage(err));
+      }
     }
   };
 
   useEffect(() => {
+    if (!isConnected) {
+      setForm(EMPTY);
+      setSavedSuccess(false);
+      return;
+    }
     load();
-  }, []);
+  }, [isConnected, companyCode]);
 
   const set = (k: keyof CompanyProfilePayload, v: string) => {
     setForm((f) => ({ ...f, [k]: v === "" ? null : v }));
@@ -83,7 +101,7 @@ export default function CompanyProfileForm() {
       setForm((f) => ({ ...f, logo: dataUrl }));
       setSavedSuccess(false);
     } catch (err: any) {
-      alert(`Could not load logo: ${err.message || err}`);
+      toast.error(`Could not load logo: ${formatErrorMessage(err)}`);
     }
   };
 
@@ -93,8 +111,9 @@ export default function CompanyProfileForm() {
     try {
       await ApiService.saveCompanyProfile(form);
       setSavedSuccess(true);
+      toast.success("Company profile saved.");
     } catch (err: any) {
-      alert(`Save failed: ${err.message || err}`);
+      toast.error(`Save failed: ${formatErrorMessage(err)}`);
     } finally {
       setSaving(false);
     }
@@ -126,7 +145,7 @@ export default function CompanyProfileForm() {
 
           <button
             onClick={handleSave}
-            disabled={saving}
+            disabled={!isConnected || saving}
             className="ember-btn-primary px-6 py-2.5 text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 shadow-md"
           >
             {saving ? (

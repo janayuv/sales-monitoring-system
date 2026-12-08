@@ -68,17 +68,12 @@ pub struct ValidationWarningDetail {
     pub expected_value: String,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, TS)]
+#[derive(Debug, Default, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, TS)]
 #[ts(export, export_to = "../../src/types/bindings/ImportMode.ts")]
 pub enum ImportMode {
+    #[default]
     Append,
     ReSync,
-}
-
-impl Default for ImportMode {
-    fn default() -> Self {
-        ImportMode::Append
-    }
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, TS)]

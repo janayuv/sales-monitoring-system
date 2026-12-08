@@ -2,8 +2,7 @@ use crate::error::AppError;
 use crate::services::maintenance_service::{BackupMetadata, MaintenanceResult, MaintenanceService};
 use crate::state::DbState;
 use serde::{Deserialize, Serialize};
-use std::fs;
-use std::io::Write;
+use std::path::Path;
 use tauri::State;
 use ts_rs::TS;
 
@@ -47,7 +46,7 @@ pub fn vacuum_database(state: State<'_, DbState>) -> Result<MaintenanceResult, A
     MaintenanceService::optimize_and_vacuum(conn)
 }
 
-/// Create a backup file with embedded JSON metadata header
+/// Create a real encrypted database backup file and companion metadata sidecar.
 #[tauri::command]
 pub fn create_db_backup(
     state: State<'_, DbState>,
@@ -64,34 +63,12 @@ pub fn create_db_backup(
         message: "No active database connection profile".to_string(),
     })?;
 
-    // Verify integrity before creating backup
-    MaintenanceService::run_integrity_check(conn)?;
-
-    // Check database file size or estimate
-    let meta = MaintenanceService::build_backup_metadata(conn, &company_code, &financial_year, 0)?;
-
-    // Serialize metadata JSON header + write backup info
-    let meta_json = serde_json::to_string_pretty(&meta).map_err(|e| AppError::Backup {
-        code: "ERR_BACKUP_001".to_string(),
-        message: format!("Failed to serialize backup metadata: {}", e),
-    })?;
-
-    // Export raw backup file (or SQLCipher dump wrapper)
-    let backup_content = format!(
-        "/* BACKUP_METADATA_START\n{}\nBACKUP_METADATA_END */\n",
-        meta_json
-    );
-
-    let mut file = fs::File::create(&output_path).map_err(|e| AppError::Backup {
-        code: "ERR_BACKUP_001".to_string(),
-        message: format!("Failed to create backup file: {}", e),
-    })?;
-
-    file.write_all(backup_content.as_bytes())
-        .map_err(|e| AppError::Backup {
-            code: "ERR_BACKUP_001".to_string(),
-            message: format!("Failed to write backup content: {}", e),
-        })?;
+    let meta = MaintenanceService::create_backup(
+        conn,
+        &company_code,
+        &financial_year,
+        Path::new(&output_path),
+    )?;
 
     // Record last backup timestamp in app_settings table
     conn.execute(
@@ -102,9 +79,10 @@ pub fn create_db_backup(
     .ok();
 
     log::info!(
-        "Created database backup: {} → {}",
+        "Created database backup: {} -> {} ({} bytes)",
         company_code,
-        output_path
+        output_path,
+        meta.db_size_bytes
     );
 
     Ok(meta)
@@ -283,7 +261,7 @@ pub fn get_diagnostics_info(app: tauri::AppHandle) -> DiagnosticsInfo {
     use tauri::Manager;
     
     let os_version = if cfg!(target_os = "windows") {
-        if let Ok(output) = std::process::Command::new("cmd").args(&["/c", "ver"]).output() {
+        if let Ok(output) = std::process::Command::new("cmd").args(["/c", "ver"]).output() {
             String::from_utf8_lossy(&output.stdout).trim().to_string()
         } else {
             "Windows (Unknown Version)".to_string()
@@ -386,8 +364,11 @@ pub async fn install_pending_update_custom(
 ) -> Result<(), AppError> {
     use tauri::Emitter;
 
-    let mut guard = state.0.lock().await;
-    let update = guard.take().ok_or_else(|| {
+    let update = {
+        let mut guard = state.0.lock().await;
+        guard.take()
+    }
+    .ok_or_else(|| {
         log::warn!("[Updater] Attempted install with no pending update cached.");
         AppError::Internal("No pending update has been checked or cached.".to_string())
     })?;

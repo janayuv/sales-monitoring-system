@@ -424,11 +424,19 @@ pub fn bulk_verify_invoices(
     })?;
 
     let effective_user = user_name.unwrap_or_else(|| "System User".to_string());
-    crate::services::bulk_action_service::BulkActionService::execute_bulk_verify(
+    let res = crate::services::bulk_action_service::BulkActionService::execute_bulk_verify(
         conn,
         &selection,
         &effective_user,
-    )
+    )?;
+
+    if res.updated > 0 {
+        if let Ok(mut cache) = state.dashboard_cache.lock() {
+            *cache = None;
+        }
+    }
+
+    Ok(res)
 }
 
 #[tauri::command]
@@ -511,9 +519,8 @@ pub fn validate_invoice_edit_eligibility(
     Ok(())
 }
 
-#[tauri::command]
-pub fn update_invoice_record(
-    state: State<'_, DbState>,
+pub fn update_invoice_record_inner(
+    conn: &mut rusqlite::Connection,
     payload: crate::models::database_models::InvoiceUpdatePayload,
     user_name: String,
 ) -> Result<(InvoiceRow, Vec<InvoiceItemRow>), AppError> {
@@ -526,15 +533,6 @@ pub fn update_invoice_record(
             message: "A mandatory modification reason / justification is required.".to_string(),
         });
     }
-
-    let mut conn_guard = state
-        .conn
-        .lock()
-        .map_err(|e| AppError::Internal(format!("Failed to acquire connection lock: {}", e)))?;
-    let conn = conn_guard.as_mut().ok_or_else(|| AppError::Db {
-        code: "ERR_DB_002".to_string(),
-        message: "No active database connection profile".to_string(),
-    })?;
 
     // 1. Transaction Phase
     let tx = conn.transaction().map_err(|e| AppError::Db {
@@ -604,6 +602,20 @@ pub fn update_invoice_record(
         });
     }
 
+    let dn_count: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM customer_debit_note_invoice_map WHERE invoice_number = ?",
+            [&payload.invoice_number],
+            |row| row.get(0),
+        )
+        .unwrap_or(0);
+    if dn_count > 0 {
+        return Err(AppError::Validation {
+            code: "ERR_INVOICE_REFERENCED".to_string(),
+            message: "Invoice is referenced by an active Debit Note and cannot be edited.".to_string(),
+        });
+    }
+
     let old_items = repo.get_invoice_items(&tx, &payload.invoice_number)?;
 
     // Line item validations & calculation
@@ -622,6 +634,7 @@ pub fn update_invoice_record(
     struct ProcessedItem {
         id: Option<i64>,
         part_code: String,
+        hsn_code: Option<String>,
         quantity: f64,
         rate_pre_unit: f64,
         assessable_value: f64,
@@ -680,9 +693,19 @@ pub fn update_invoice_record(
         calc_sgst += sgst;
         calc_igst += igst;
 
+        let trimmed_part_code = item.part_code.trim().to_string();
+        let master_hsn: Option<String> = tx
+            .query_row(
+                "SELECT hsn_code FROM items WHERE part_code = ?",
+                [&trimmed_part_code],
+                |row| row.get(0),
+            )
+            .ok();
+
         processed_items.push(ProcessedItem {
             id: item.id,
-            part_code: item.part_code.trim().to_string(),
+            part_code: trimmed_part_code,
+            hsn_code: master_hsn,
             quantity: item.quantity,
             rate_pre_unit: item.rate_pre_unit,
             assessable_value: assessable,
@@ -781,7 +804,8 @@ pub fn update_invoice_record(
                 "UPDATE invoice_items
                  SET part_code = ?, quantity = ?, rate_pre_unit = ?, assessable_value = ?,
                      cgst_rate = ?, cgst_amount = ?, sgst_rate = ?, sgst_amount = ?,
-                     igst_rate = ?, igst_amount = ?, total_value = ?
+                     igst_rate = ?, igst_amount = ?, total_value = ?,
+                     hsn_code = COALESCE(hsn_code, ?)
                  WHERE id = ? AND invoice_number = ?",
                 params![
                     item.part_code,
@@ -795,6 +819,7 @@ pub fn update_invoice_record(
                     item.igst_rate,
                     item.igst_amount,
                     item.total_value,
+                    item.hsn_code,
                     item_id,
                     payload.invoice_number,
                 ],
@@ -806,8 +831,8 @@ pub fn update_invoice_record(
         } else {
             tx.execute(
                 "INSERT INTO invoice_items (invoice_number, part_code, quantity, rate_pre_unit, assessable_value,
-                                            cgst_rate, cgst_amount, sgst_rate, sgst_amount, igst_rate, igst_amount, total_value)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                            cgst_rate, cgst_amount, sgst_rate, sgst_amount, igst_rate, igst_amount, total_value, hsn_code)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 params![
                     payload.invoice_number,
                     item.part_code,
@@ -821,6 +846,7 @@ pub fn update_invoice_record(
                     item.igst_rate,
                     item.igst_amount,
                     item.total_value,
+                    item.hsn_code,
                 ],
             )
             .map_err(|e| AppError::Db {
@@ -872,22 +898,183 @@ pub fn update_invoice_record(
         message: format!("Failed to commit edit transaction: {}", e),
     })?;
 
-    // 2. Post-Commit Phase: Refreshes & Cache Invalidation
-    let conn_guard_read = state
+    // 2. Post-Commit Phase: Refreshes
+    let report_repo = SqliteReportRepository;
+    let _ = report_repo.refresh_monthly_summary(conn, new_invoice.financial_year_id);
+    let _ = report_repo.refresh_customer_summary(conn, new_invoice.financial_year_id);
+    let _ = report_repo.refresh_supplier_summary(conn, new_invoice.financial_year_id);
+
+    Ok((new_invoice, new_items))
+}
+
+#[tauri::command]
+pub fn update_invoice_record(
+    state: State<'_, DbState>,
+    payload: crate::models::database_models::InvoiceUpdatePayload,
+    user_name: String,
+) -> Result<(InvoiceRow, Vec<InvoiceItemRow>), AppError> {
+    let mut conn_guard = state
         .conn
         .lock()
-        .map_err(|e| AppError::Internal(format!("Failed to re-acquire lock: {}", e)))?;
-    if let Some(ref conn_ref) = *conn_guard_read {
-        let report_repo = SqliteReportRepository;
-        let _ = report_repo.refresh_monthly_summary(conn_ref, new_invoice.financial_year_id);
-        let _ = report_repo.refresh_customer_summary(conn_ref, new_invoice.financial_year_id);
-        let _ = report_repo.refresh_supplier_summary(conn_ref, new_invoice.financial_year_id);
-    }
+        .map_err(|e| AppError::Internal(format!("Failed to acquire connection lock: {}", e)))?;
+    let conn = conn_guard.as_mut().ok_or_else(|| AppError::Db {
+        code: "ERR_DB_002".to_string(),
+        message: "No active database connection profile".to_string(),
+    })?;
+
+    let result = update_invoice_record_inner(conn, payload, user_name)?;
 
     if let Ok(mut cache) = state.dashboard_cache.lock() {
         *cache = None;
     }
 
-    Ok((new_invoice, new_items))
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::database::migrate::run_migrations;
+    use crate::models::database_models::{InvoiceItemUpdatePayload, InvoiceUpdatePayload};
+
+    fn setup_invoice_test_db() -> rusqlite::Connection {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        run_migrations(&mut conn).unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO financial_years (id, label, start_date, end_date, is_active, is_locked)
+             VALUES (1, 'FY 2025-26', '2025-04-01', '2026-03-31', 1, 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO customers (id, customer_code, report_name) VALUES (1, 'CUST-01', 'Acme Motors')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO gst_rates (rate, description) VALUES (18.0, 'GST 18%')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO hsn_master (hsn_code, description, gst_rate) VALUES ('8708', 'Auto Parts', 18.0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO uoms (uom_code, uom_name) VALUES ('NOS', 'Numbers')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO items (part_code, part_name, hsn_code, uom_code, default_gst_rate)
+             VALUES ('PART-01', 'Brake Pad', '8708', 'NOS', 18.0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO invoices (invoice_number, invoice_date, customer_id, financial_year_id, total_taxable, total_cgst, total_sgst, total_igst, total_cess, total_value, status, version)
+             VALUES ('INV-EDIT-1', '2025-05-10', 1, 1, 100.0, 9.0, 9.0, 0.0, 0.0, 118.0, 'Imported', 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO invoice_items (invoice_number, part_code, quantity, rate_pre_unit, assessable_value, cgst_rate, cgst_amount, sgst_rate, sgst_amount, igst_rate, igst_amount, total_value, hsn_code)
+             VALUES ('INV-EDIT-1', 'PART-01', 1.0, 100.0, 100.0, 9.0, 9.0, 9.0, 9.0, 0.0, 0.0, 118.0, '8708')",
+            [],
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn test_update_invoice_record_rejects_debit_note_referenced_invoice() {
+        let mut conn = setup_invoice_test_db();
+        conn.execute(
+            "INSERT INTO customer_price_revisions (id, customer_id, revision_no, effective_from, created_by)
+             VALUES (1, 1, 'REV-1', '2025-04-01', 'Tester')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO customer_recovery_cases (id, uuid, case_no, customer_id, revision_id, financial_year_id, period_from, period_to, created_by)
+             VALUES (1, 'case-1', 'CASE-1', 1, 1, 1, '2025-04-01', '2025-05-31', 'Tester')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO customer_debit_notes (id, uuid, case_id, financial_year_id, debit_note_no, annexure_no, customer_id, debit_note_date, created_by, frozen_customer_name)
+             VALUES (1, 'dn-1', 1, 1, 'CDN00001', 'ANX-1', 1, '2025-05-15', 'Tester', 'Acme Motors')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO customer_debit_note_invoice_map (debit_note_id, invoice_id, invoice_number, invoice_item_id, part_code, quantity, recovered_qty, balance_qty, rate_pre_unit, new_price, difference, assessable_difference, hsn_code, gst_type, frozen_part_number)
+             VALUES (1, 1, 'INV-EDIT-1', 1, 'PART-01', 1.0, 1.0, 0.0, 100.0, 110.0, 10.0, 1000, '8708', 'CGST_SGST', 'PART-01')",
+            [],
+        )
+        .unwrap();
+
+        let payload = InvoiceUpdatePayload {
+            invoice_number: "INV-EDIT-1".to_string(),
+            expected_version: 1,
+            customer_id: 1,
+            place_of_supply: None,
+            reverse_charge: Some("N".to_string()),
+            invoice_type: Some("Regular B2B".to_string()),
+            irn: None,
+            irn_date: None,
+            status: "Imported".to_string(),
+            edit_reason: "Should be blocked".to_string(),
+            items: vec![InvoiceItemUpdatePayload {
+                id: Some(1),
+                part_code: "PART-01".to_string(),
+                description: None,
+                quantity: 2.0,
+                rate_pre_unit: 100.0,
+                cgst_rate: 9.0,
+                sgst_rate: 9.0,
+                igst_rate: 0.0,
+            }],
+        };
+
+        let res = update_invoice_record_inner(&mut conn, payload, "Tester".to_string());
+        assert!(res.is_err(), "Invoice referenced by Debit Note must not be editable");
+        match res.unwrap_err() {
+            AppError::Validation { code, .. } => assert_eq!(code, "ERR_INVOICE_REFERENCED"),
+            other => panic!("Expected ERR_INVOICE_REFERENCED, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_update_invoice_record_populates_hsn_code_on_new_item() {
+        let mut conn = setup_invoice_test_db();
+        let payload = InvoiceUpdatePayload {
+            invoice_number: "INV-EDIT-1".to_string(),
+            expected_version: 1,
+            customer_id: 1,
+            place_of_supply: None,
+            reverse_charge: Some("N".to_string()),
+            invoice_type: Some("Regular B2B".to_string()),
+            irn: None,
+            irn_date: None,
+            status: "Imported".to_string(),
+            edit_reason: "Added new item line".to_string(),
+            items: vec![InvoiceItemUpdatePayload {
+                id: None,
+                part_code: "PART-01".to_string(),
+                description: None,
+                quantity: 2.0,
+                rate_pre_unit: 150.0,
+                cgst_rate: 9.0,
+                sgst_rate: 9.0,
+                igst_rate: 0.0,
+            }],
+        };
+
+        let (_inv, items) = update_invoice_record_inner(&mut conn, payload, "Tester".to_string()).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].hsn_code.as_deref(), Some("8708"));
+    }
 }
 

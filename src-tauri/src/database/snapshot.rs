@@ -101,12 +101,12 @@ pub fn enforce_snapshot_retention(
     }
 
     // Sort newest to oldest
-    snapshots.sort_by(|a, b| b.1.cmp(&a.1));
+    snapshots.sort_by_key(|a| std::cmp::Reverse(a.1));
 
     let mut deleted_count = 0;
     if snapshots.len() > max_retention {
         for (old_path, _) in snapshots.iter().skip(max_retention) {
-            if let Ok(_) = fs::remove_file(old_path) {
+            if fs::remove_file(old_path).is_ok() {
                 log::info!("Pruned old migration snapshot: {:?}", old_path);
                 deleted_count += 1;
             }

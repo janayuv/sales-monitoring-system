@@ -38,6 +38,9 @@ jobs:
       - name: Install Frontend Dependencies
         run: npm ci
 
+      - name: Run Frontend Unit Tests
+        run: npm test
+
       - name: Verify TypeScript & Frontend Build
         run: npm run build
 

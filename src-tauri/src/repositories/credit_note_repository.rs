@@ -140,8 +140,9 @@ impl CreditNoteRepository for SqliteCreditNoteRepository {
             [credit_note_number],
             |row| {
                 let status_str: String = row.get(4)?;
-                let status = CreditNoteStatus::from_str(&status_str)
-                    .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(std::io::ErrorKind::Other, e))))?;
+                let status = status_str
+                    .parse::<CreditNoteStatus>()
+                    .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(e))))?;
                 let is_deleted_int: i32 = row.get(10)?;
                 let total_taxable_paise: i64 = row.get(36)?;
                 let total_value_paise: i64 = row.get(37)?;
@@ -327,8 +328,9 @@ impl CreditNoteRepository for SqliteCreditNoteRepository {
 
         let rows = stmt.query_map([], |row| {
             let status_str: String = row.get(4)?;
-            let status = CreditNoteStatus::from_str(&status_str)
-                .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(std::io::ErrorKind::Other, e))))?;
+            let status = status_str
+                .parse::<CreditNoteStatus>()
+                .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(e))))?;
             let is_deleted_int: i32 = row.get(10)?;
             let total_taxable_paise: i64 = row.get(36)?;
             let total_value_paise: i64 = row.get(37)?;

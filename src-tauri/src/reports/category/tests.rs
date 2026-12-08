@@ -9,6 +9,7 @@ fn setup_test_db() -> Connection {
         CREATE TABLE customer_categories (id INTEGER PRIMARY KEY, name TEXT UNIQUE);
         CREATE TABLE customers (id INTEGER PRIMARY KEY, customer_code TEXT, report_name TEXT, category_id INTEGER, category_name TEXT);
         CREATE TABLE invoices (invoice_number TEXT PRIMARY KEY, invoice_date TEXT, customer_id INTEGER, financial_year_id INTEGER, total_taxable REAL, total_cgst REAL, total_sgst REAL, total_igst REAL, total_value REAL, status TEXT);
+        CREATE TABLE audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL DEFAULT (datetime('now')), user_action TEXT NOT NULL, table_name TEXT NOT NULL, record_id TEXT NOT NULL, old_value TEXT, new_value TEXT);
         
         INSERT INTO customer_categories (id, name) VALUES (1, 'OEM'), (2, 'Retail');
         INSERT INTO customers (id, customer_code, report_name, category_id, category_name) VALUES (10, 'C001', 'Acme Motors', 1, 'OEM'), (20, 'C002', 'Beta Retail', 2, 'Retail'), (30, 'C003', 'Gamma Uncat', NULL, NULL);
@@ -69,4 +70,27 @@ fn test_category_report_service_include_cancelled() {
 
     let res = CategoryReportService::generate_report(&ctx, filter).unwrap();
     assert_eq!(res.grand_totals.total_invoices, 4); // Included INV-004
+}
+
+#[test]
+fn test_category_report_writes_audit_log_on_migrated_schema() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    crate::database::migrate::run_migrations(&mut conn).unwrap();
+    let ctx = ReportContext {
+        conn: &conn,
+        generated_at: "2026-08-06T12:00:00Z".to_string(),
+        user_name: Some("AuditTester".to_string()),
+    };
+
+    let filter = CategoryReportFilter::default();
+    CategoryReportService::generate_report(&ctx, filter).unwrap();
+
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM audit_log WHERE record_id = 'category_sales_report'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 1, "Category report generation must write to audit_log");
 }

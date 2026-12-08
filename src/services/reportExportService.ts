@@ -1,6 +1,7 @@
 import { save } from "@tauri-apps/plugin-dialog";
 import { writeTextFile } from "@tauri-apps/plugin-fs";
 import { ReportMetadata } from "../types/bindings/ReportMetadata";
+import { escapeHtml, formatCsvCell } from "../utils/exportSanitizer";
 
 export interface ExportColumn<T> {
   header: string;
@@ -23,26 +24,26 @@ export class ReportExportService {
     const lines: string[] = [];
 
     // Header Meta Banner
-    lines.push(`"${title.toUpperCase()}"`);
-    lines.push(`"Company: ${companyName}"`);
+    lines.push(formatCsvCell(title.toUpperCase()));
+    lines.push(formatCsvCell(`Company: ${companyName}`));
     if (metadata) {
-      lines.push(`"Report Version: v${metadata.report_version}"`);
-      lines.push(`"Generated At: ${metadata.generated_at}"`);
-      lines.push(`"Total Records: ${metadata.total_records}"`);
-      lines.push(`"Execution Time: ${metadata.execution_time_ms} ms"`);
+      lines.push(formatCsvCell(`Report Version: v${metadata.report_version}`));
+      lines.push(formatCsvCell(`Generated At: ${metadata.generated_at}`));
+      lines.push(formatCsvCell(`Total Records: ${metadata.total_records}`));
+      lines.push(formatCsvCell(`Execution Time: ${metadata.execution_time_ms} ms`));
     }
     lines.push(""); // Spacer row
 
     // Table Column Headers
-    const headers = columns.map((col) => `"${col.header.replace(/"/g, '""')}"`);
+    const headers = columns.map((col) => formatCsvCell(col.header));
     lines.push(headers.join(","));
 
     // Table Data Rows
     for (const row of data) {
       const rowCells = columns.map((col) => {
         const val = col.accessor(row);
-        const formatted = col.format ? col.format(val) : String(val ?? "");
-        return `"${formatted.replace(/"/g, '""')}"`;
+        const formatted = col.format ? col.format(val) : val;
+        return formatCsvCell(formatted);
       });
       lines.push(rowCells.join(","));
     }
@@ -229,7 +230,12 @@ export class ReportExportService {
       return;
     }
 
-    const colHeaders = columns.map((c) => `<th style="border:1px solid #ccc; padding:8px; text-align:${c.align || 'left'};">${c.header}</th>`).join("");
+    const colHeaders = columns
+      .map(
+        (c) =>
+          `<th style="border:1px solid #ccc; padding:8px; text-align:${escapeHtml(c.align || "left")};">${escapeHtml(c.header)}</th>`,
+      )
+      .join("");
     const dataRows = data
       .map(
         (row) =>
@@ -237,17 +243,19 @@ export class ReportExportService {
             .map((c) => {
               const val = c.accessor(row);
               const formatted = c.format ? c.format(val) : String(val ?? "");
-              return `<td style="border:1px solid #ddd; padding:6px 8px; text-align:${c.align || 'left'};">${formatted}</td>`;
+              return `<td style="border:1px solid #ddd; padding:6px 8px; text-align:${escapeHtml(c.align || "left")};">${escapeHtml(formatted)}</td>`;
             })
-            .join("")}</tr>`
+            .join("")}</tr>`,
       )
       .join("");
 
+    const safeTitle = escapeHtml(title);
+    const safeCompany = escapeHtml(companyName);
     const html = `
       <!DOCTYPE html>
       <html>
         <head>
-          <title>${title}</title>
+          <title>${safeTitle}</title>
           <style>
             body { font-family: sans-serif; font-size: 12px; margin: 20px; color: #111; }
             h2 { margin-bottom: 4px; color: #1e3a8a; }
@@ -258,11 +266,11 @@ export class ReportExportService {
           </style>
         </head>
         <body>
-          <h2>${title}</h2>
+          <h2>${safeTitle}</h2>
           <div class="meta">
-            <div><strong>Company:</strong> ${companyName}</div>
-            ${metadata ? `<div><strong>Report Version:</strong> v${metadata.report_version} | <strong>Generated At:</strong> ${metadata.generated_at}</div>` : ""}
-            ${metadata ? `<div><strong>Total Records:</strong> ${metadata.total_records} | <strong>Execution Time:</strong> ${metadata.execution_time_ms} ms</div>` : ""}
+            <div><strong>Company:</strong> ${safeCompany}</div>
+            ${metadata ? `<div><strong>Report Version:</strong> v${escapeHtml(metadata.report_version)} | <strong>Generated At:</strong> ${escapeHtml(metadata.generated_at)}</div>` : ""}
+            ${metadata ? `<div><strong>Total Records:</strong> ${escapeHtml(metadata.total_records)} | <strong>Execution Time:</strong> ${escapeHtml(metadata.execution_time_ms)} ms</div>` : ""}
           </div>
           <table>
             <thead><tr>${colHeaders}</tr></thead>

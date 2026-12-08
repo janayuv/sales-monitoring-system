@@ -270,13 +270,21 @@ impl BulkActionService {
         filter: &FilterCriteriaDTO,
         excluded: &[String],
     ) -> Result<Vec<String>, AppError> {
-        let mut query = String::from("SELECT invoice_number FROM invoices WHERE 1=1 ");
+        let mut query = String::from(
+            "SELECT i.invoice_number
+             FROM invoices i
+             JOIN customers c ON i.customer_id = c.id
+             WHERE 1=1 ",
+        );
         let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
 
         if let Some(ref q) = filter.search_query {
             if !q.trim().is_empty() {
-                query.push_str(" AND (invoice_number LIKE ? OR customer_name LIKE ? OR customer_code LIKE ?) ");
+                query.push_str(
+                    " AND (i.invoice_number LIKE ? OR c.report_name LIKE ? OR COALESCE(c.tally_customer_name, '') LIKE ? OR c.customer_code LIKE ?) ",
+                );
                 let pattern = format!("%{}%", q.trim());
+                params_vec.push(Box::new(pattern.clone()));
                 params_vec.push(Box::new(pattern.clone()));
                 params_vec.push(Box::new(pattern.clone()));
                 params_vec.push(Box::new(pattern));
@@ -285,47 +293,47 @@ impl BulkActionService {
 
         if let Some(ref st) = filter.status_filter {
             if !st.trim().is_empty() && st != "ALL" {
-                query.push_str(" AND status = ? ");
+                query.push_str(" AND i.status = ? ");
                 params_vec.push(Box::new(st.clone()));
             } else {
-                query.push_str(" AND status IN ('Imported', 'Draft') ");
+                query.push_str(" AND i.status IN ('Imported', 'Draft') ");
             }
         } else {
-            query.push_str(" AND status IN ('Imported', 'Draft') ");
+            query.push_str(" AND i.status IN ('Imported', 'Draft') ");
         }
 
         if let Some(ref cust) = filter.customer_code {
             if !cust.trim().is_empty() && cust != "ALL" {
-                query.push_str(" AND customer_code = ? ");
+                query.push_str(" AND c.customer_code = ? ");
                 params_vec.push(Box::new(cust.clone()));
             }
         }
 
         if let Some(ref df) = filter.date_from {
             if !df.trim().is_empty() {
-                query.push_str(" AND invoice_date >= ? ");
+                query.push_str(" AND i.invoice_date >= ? ");
                 params_vec.push(Box::new(df.clone()));
             }
         }
 
         if let Some(ref dt) = filter.date_to {
             if !dt.trim().is_empty() {
-                query.push_str(" AND invoice_date <= ? ");
+                query.push_str(" AND i.invoice_date <= ? ");
                 params_vec.push(Box::new(dt.clone()));
             }
         }
 
         if let Some(min_v) = filter.min_value {
-            query.push_str(" AND total_value >= ? ");
+            query.push_str(" AND i.total_value >= ? ");
             params_vec.push(Box::new(min_v));
         }
 
         if let Some(max_v) = filter.max_value {
-            query.push_str(" AND total_value <= ? ");
+            query.push_str(" AND i.total_value <= ? ");
             params_vec.push(Box::new(max_v));
         }
 
-        query.push_str(" ORDER BY invoice_date DESC, invoice_number DESC");
+        query.push_str(" ORDER BY i.invoice_date DESC, i.invoice_number DESC");
 
         let mut stmt = conn.prepare(&query).map_err(|e| AppError::Db {
             code: "ERR_DB_003".to_string(),
@@ -357,5 +365,96 @@ impl BulkActionService {
         }
 
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::database::migrate::run_migrations;
+
+    fn setup_db() -> Connection {
+        let mut conn = Connection::open_in_memory().unwrap();
+        run_migrations(&mut conn).unwrap();
+        conn.execute(
+            "INSERT INTO financial_years (id, label, start_date, end_date, is_active, is_locked)
+             VALUES (1, 'FY 2025-26', '2025-04-01', '2026-03-31', 1, 0)
+             ON CONFLICT(id) DO NOTHING",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO customers (id, customer_code, report_name) VALUES (1, 'CUST-A', 'Alpha Motors'), (2, 'CUST-B', 'Beta Corp')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO invoices (invoice_number, invoice_date, customer_id, financial_year_id, total_taxable, total_cgst, total_sgst, total_igst, total_cess, total_value, status)
+             VALUES
+               ('INV-1001', '2025-05-01', 1, 1, 1000.0, 90.0, 90.0, 0.0, 0.0, 1180.0, 'Imported'),
+               ('INV-1002', '2025-05-02', 1, 1, 500.0, 45.0, 45.0, 0.0, 0.0, 590.0, 'Draft'),
+               ('INV-2001', '2025-05-03', 2, 1, 2000.0, 180.0, 180.0, 0.0, 0.0, 2360.0, 'Imported')",
+            [],
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn test_server_resolved_bulk_verify_with_search_and_customer_filter() {
+        let mut conn = setup_db();
+        let selection = SelectionModeDTO::ServerResolved {
+            filter: FilterCriteriaDTO {
+                search_query: Some("Alpha".to_string()),
+                status_filter: None,
+                customer_code: Some("CUST-A".to_string()),
+                date_from: None,
+                date_to: None,
+                min_value: None,
+                max_value: None,
+            },
+        };
+
+        let res = BulkActionService::execute_bulk_verify(&mut conn, &selection, "Tester").unwrap();
+        assert_eq!(res.updated, 2, "Both Alpha Motors Imported/Draft invoices should be verified");
+        assert_eq!(res.failed, 0);
+
+        let beta_status: String = conn
+            .query_row(
+                "SELECT status FROM invoices WHERE invoice_number = 'INV-2001'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(beta_status, "Imported", "Unmatched customer invoice must remain untouched");
+    }
+
+    #[test]
+    fn test_server_resolved_except_excludes_specified_invoices() {
+        let mut conn = setup_db();
+        let selection = SelectionModeDTO::ServerResolvedExcept {
+            filter: FilterCriteriaDTO {
+                search_query: None,
+                status_filter: Some("Imported".to_string()),
+                customer_code: None,
+                date_from: None,
+                date_to: None,
+                min_value: None,
+                max_value: None,
+            },
+            excluded_invoice_numbers: vec!["INV-2001".to_string()],
+        };
+
+        let res = BulkActionService::execute_bulk_verify(&mut conn, &selection, "Tester").unwrap();
+        assert_eq!(res.updated, 1);
+
+        let inv1001: String = conn
+            .query_row("SELECT status FROM invoices WHERE invoice_number = 'INV-1001'", [], |r| r.get(0))
+            .unwrap();
+        let inv2001: String = conn
+            .query_row("SELECT status FROM invoices WHERE invoice_number = 'INV-2001'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(inv1001, "Verified");
+        assert_eq!(inv2001, "Imported");
     }
 }

@@ -87,9 +87,7 @@ impl HsnRecoveryService {
                         .map(|c| {
                             c.to_string()
                                 .to_lowercase()
-                                .replace(' ', "")
-                                .replace('_', "")
-                                .replace('.', "")
+                                .replace([' ', '_', '.'], "")
                         })
                         .collect();
 
@@ -103,10 +101,9 @@ impl HsnRecoveryService {
                     let mut igst_col = None;
 
                     for (idx, h) in header.iter().enumerate() {
-                        if h == "invno" {
-                            inv_col = Some(idx);
-                        } else if (h == "invoiceno" || h == "inv no" || h == "invoicenumber")
-                            && inv_col.is_none()
+                        if h == "invno"
+                            || ((h == "invoiceno" || h == "inv no" || h == "invoicenumber")
+                                && inv_col.is_none())
                         {
                             inv_col = Some(idx);
                         } else if h == "prodcde" || h == "partcode" || h == "partno" {

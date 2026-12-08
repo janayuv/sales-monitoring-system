@@ -1,6 +1,7 @@
 import { InvoiceSummary } from "../../../types";
 import { TableFilters } from "../types/register";
 import { generateCSVContent, downloadCSV } from "../utils/csvUtils";
+import { escapeHtml } from "../../../utils/exportSanitizer";
 import { generateExcelXML, downloadExcel } from "../utils/excelUtils";
 import { formatINR } from "../utils/formatCurrency";
 
@@ -55,20 +56,24 @@ export class ExportService {
     const totalValue = invoices.reduce((acc, i) => acc + i.total_value, 0);
     const nowStr = new Date().toLocaleString("en-IN");
 
+    const safeCompanyCode = escapeHtml(companyCode);
+    const safeStatusFilter = escapeHtml(filters.statusFilter);
+    const safeSearchQuery = filters.searchQuery ? escapeHtml(filters.searchQuery) : "";
+
     const rowsHtml = invoices
       .map(
         (inv) => `
       <tr>
-        <td style="padding: 6px; border-bottom: 1px solid #ddd; font-family: monospace; font-weight: bold;">${inv.invoice_number}</td>
-        <td style="padding: 6px; border-bottom: 1px solid #ddd;">${inv.invoice_date}</td>
+        <td style="padding: 6px; border-bottom: 1px solid #ddd; font-family: monospace; font-weight: bold;">${escapeHtml(inv.invoice_number)}</td>
+        <td style="padding: 6px; border-bottom: 1px solid #ddd;">${escapeHtml(inv.invoice_date)}</td>
         <td style="padding: 6px; border-bottom: 1px solid #ddd;">
-          <div><strong>${inv.customer_name}</strong></div>
-          <div style="font-size: 10px; color: #666; font-family: monospace;">${inv.customer_code}</div>
+          <div><strong>${escapeHtml(inv.customer_name)}</strong></div>
+          <div style="font-size: 10px; color: #666; font-family: monospace;">${escapeHtml(inv.customer_code)}</div>
         </td>
         <td style="padding: 6px; border-bottom: 1px solid #ddd; text-align: right; font-family: monospace;">₹${formatINR(inv.total_taxable)}</td>
         <td style="padding: 6px; border-bottom: 1px solid #ddd; text-align: right; font-family: monospace;">₹${formatINR(inv.total_tax)}</td>
         <td style="padding: 6px; border-bottom: 1px solid #ddd; text-align: right; font-family: monospace; font-weight: bold;">₹${formatINR(inv.total_value)}</td>
-        <td style="padding: 6px; border-bottom: 1px solid #ddd; text-align: center;">${inv.status}</td>
+        <td style="padding: 6px; border-bottom: 1px solid #ddd; text-align: center;">${escapeHtml(inv.status)}</td>
       </tr>
     `
       )
@@ -78,7 +83,7 @@ export class ExportService {
       <!DOCTYPE html>
       <html>
         <head>
-          <title>Sales Invoice Register - ${companyCode}</title>
+          <title>Sales Invoice Register - ${safeCompanyCode}</title>
           <style>
             body { font-family: system-ui, -apple-system, sans-serif; margin: 20px; color: #111; }
             h2 { margin: 0 0 4px 0; font-family: serif; }
@@ -95,9 +100,9 @@ export class ExportService {
         <body>
           <h2>SALES INVOICE REGISTER REPORT</h2>
           <div class="meta">
-            <div><strong>Company Profile:</strong> ${companyCode} | <strong>Generated At:</strong> ${nowStr}</div>
-            <div><strong>Status Filter:</strong> ${filters.statusFilter} | <strong>Total Invoices:</strong> ${invoices.length}</div>
-            ${filters.searchQuery ? `<div><strong>Search Query:</strong> "${filters.searchQuery}"</div>` : ""}
+            <div><strong>Company Profile:</strong> ${safeCompanyCode} | <strong>Generated At:</strong> ${escapeHtml(nowStr)}</div>
+            <div><strong>Status Filter:</strong> ${safeStatusFilter} | <strong>Total Invoices:</strong> ${invoices.length}</div>
+            ${safeSearchQuery ? `<div><strong>Search Query:</strong> "${safeSearchQuery}"</div>` : ""}
           </div>
           <table>
             <thead>

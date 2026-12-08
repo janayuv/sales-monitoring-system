@@ -195,10 +195,8 @@ impl ImportService {
 
         let mut proposed_inserts = 0;
         let mut proposed_updates = 0;
-        let mut row_idx = 1; // 1-indexed count for Excel rows
 
-        for row in rows_iter {
-            row_idx += 1;
+        for (row_idx, row) in (2..).zip(rows_iter) {
             let mut row_data = HashMap::new();
             for (col_idx, cell) in row.iter().enumerate() {
                 if let Some(key) = col_index_to_key.get(&col_idx) {
@@ -922,7 +920,7 @@ impl ImportService {
 
             invoice_items_buffer
                 .entry(inv_no.clone())
-                .or_insert_with(Vec::new)
+                .or_default()
                 .push(item_row);
 
             let header = invoice_headers_buffer

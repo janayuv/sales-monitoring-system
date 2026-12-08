@@ -169,6 +169,7 @@ pub struct InvoiceRow {
 #[derive(Debug, Serialize, Deserialize, Clone, TS)]
 #[ts(export, export_to = "../../src/types/bindings/InvoiceItemUpdatePayload.ts")]
 pub struct InvoiceItemUpdatePayload {
+    #[ts(type = "number | null")]
     pub id: Option<i64>,
     pub part_code: String,
     pub description: Option<String>,
@@ -184,6 +185,7 @@ pub struct InvoiceItemUpdatePayload {
 pub struct InvoiceUpdatePayload {
     pub invoice_number: String,
     pub expected_version: i32,
+    #[ts(type = "number")]
     pub customer_id: i64,
     pub place_of_supply: Option<String>,
     pub reverse_charge: Option<String>,
@@ -649,8 +651,12 @@ impl CreditNoteStatus {
             CreditNoteStatus::Exported => "Exported",
         }
     }
+}
 
-    pub fn from_str(s: &str) -> Result<Self, String> {
+impl std::str::FromStr for CreditNoteStatus {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
             "Draft" => Ok(CreditNoteStatus::Draft),
             "Review" => Ok(CreditNoteStatus::Review),

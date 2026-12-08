@@ -15,3 +15,9 @@ impl DbState {
         }
     }
 }
+
+impl Default for DbState {
+    fn default() -> Self {
+        Self::new()
+    }
+}

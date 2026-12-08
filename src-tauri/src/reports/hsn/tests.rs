@@ -53,13 +53,12 @@ fn setup_test_db() -> Connection {
         );
         CREATE TABLE audit_log (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            event_type TEXT,
-            table_name TEXT,
-            record_id TEXT,
-            changed_by TEXT,
-            old_values TEXT,
-            new_values TEXT,
-            created_at TEXT DEFAULT (datetime('now'))
+            timestamp TEXT NOT NULL DEFAULT (datetime('now')),
+            user_action TEXT NOT NULL,
+            table_name TEXT NOT NULL,
+            record_id TEXT NOT NULL,
+            old_value TEXT,
+            new_value TEXT
         );
 
         -- Seed HSN master
@@ -335,6 +334,28 @@ fn test_hsn_report_specific_hsn_filter() {
     assert_eq!(res.grand_totals.total_invoices, 1);
     assert_eq!(res.grand_totals.total_taxable, 5000.0);
     assert_eq!(res.grand_totals.top_hsn_code, "8409");
+}
+
+#[test]
+fn test_hsn_report_writes_audit_log_on_migrated_schema() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    crate::database::migrate::run_migrations(&mut conn).unwrap();
+    let ctx = ReportContext {
+        conn: &conn,
+        generated_at: "2026-08-06T12:00:00Z".to_string(),
+        user_name: Some("AuditTester".to_string()),
+    };
+
+    HsnReportService::generate_report(&ctx, HsnReportFilter::default()).unwrap();
+
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM audit_log WHERE record_id = 'hsn_sales_report'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 1, "HSN report generation must write to audit_log");
 }
 
 #[test]

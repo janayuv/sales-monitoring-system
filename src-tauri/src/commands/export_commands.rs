@@ -76,22 +76,12 @@ pub struct ExportResult {
 /// Fetch the raw Tally export rows for a date range.
 /// This is the core query that joins invoices → invoice_items → customers → items
 /// and produces the flattened TallyExportRow domain model.
-#[tauri::command]
-pub fn query_tally_export_rows(
-    state: State<'_, DbState>,
-    date_from: String,
-    date_to: String,
-    status_filter: Option<String>,
+pub fn query_tally_export_rows_inner(
+    conn: &rusqlite::Connection,
+    date_from: &str,
+    date_to: &str,
+    status_filter: Option<&str>,
 ) -> Result<Vec<TallyExportRow>, AppError> {
-    let conn_guard = state
-        .conn
-        .lock()
-        .map_err(|e| AppError::Internal(format!("Failed to acquire connection lock: {}", e)))?;
-    let conn = conn_guard.as_ref().ok_or_else(|| AppError::Db {
-        code: "ERR_DB_002".to_string(),
-        message: "No active database connection profile".to_string(),
-    })?;
-
     let tally_register_code: String = conn
         .query_row(
             "SELECT value FROM app_settings WHERE key = 'tally_register_code'",
@@ -100,17 +90,12 @@ pub fn query_tally_export_rows(
         )
         .unwrap_or_else(|_| "TF".to_string());
 
-    let status_clause = match status_filter.as_deref() {
-        Some("ALL") | None => String::new(),
-        Some(s) => format!("AND i.status = '{}'", s.replace('\'', "''")),
-    };
-
-    let query = format!(
+    let mut query = String::from(
         "SELECT
             c.customer_code,
             COALESCE(c.tally_customer_name, c.report_name) AS customer_name,
             i.invoice_date,
-            '{}' AS re_type,
+            ? AS re_type,
             i.invoice_number,
             ii.part_code,
             it.part_name,
@@ -135,20 +120,30 @@ pub fn query_tally_export_rows(
         JOIN items it ON ii.part_code = it.part_code
         LEFT JOIN hsn_master h ON it.hsn_code = h.hsn_code
         WHERE i.invoice_date >= ? AND i.invoice_date <= ?
-          AND i.status NOT IN ('Cancelled', 'Draft')
-          {}
-        ORDER BY i.invoice_date ASC, i.invoice_number ASC, ii.part_code ASC",
-        tally_register_code.replace('\'', "''"),
-        status_clause
+          AND i.status NOT IN ('Cancelled', 'Draft')",
     );
+
+    let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = vec![
+        Box::new(tally_register_code),
+        Box::new(date_from.to_string()),
+        Box::new(date_to.to_string()),
+    ];
+
+    if let Some(status) = status_filter.filter(|s| *s != "ALL") {
+        query.push_str(" AND i.status = ?");
+        params_vec.push(Box::new(status.to_string()));
+    }
+
+    query.push_str(" ORDER BY i.invoice_date ASC, i.invoice_number ASC, ii.part_code ASC");
 
     let mut stmt = conn.prepare(&query).map_err(|e| AppError::Db {
         code: "ERR_DB_003".to_string(),
         message: format!("Failed to prepare Tally export query: {}", e),
     })?;
 
+    let params_refs: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|b| b.as_ref()).collect();
     let rows = stmt
-        .query_map(params![date_from, date_to], |row| {
+        .query_map(params_refs.as_slice(), |row| {
             Ok(TallyExportRow {
                 cust_code: row.get(0)?,
                 cust_name: row.get(1)?,
@@ -186,26 +181,13 @@ pub fn query_tally_export_rows(
     Ok(result)
 }
 
-// ======================== Export Commands ========================
-
-/// Export invoices to Tally-format Excel (with multi-rate splitting)
 #[tauri::command]
-pub fn export_tally_excel(
+pub fn query_tally_export_rows(
     state: State<'_, DbState>,
     date_from: String,
     date_to: String,
-    output_path: String,
-) -> Result<ExportResult, AppError> {
-    let rows = query_tally_export_rows(state.clone(), date_from.clone(), date_to.clone(), None)?;
-
-    if rows.is_empty() {
-        return Err(AppError::Export {
-            code: "ERR_TALLY_001".to_string(),
-            message: "No invoice data found for the selected date range".to_string(),
-        });
-    }
-
-    // Check if any customer in the date range lacks a Tally Customer Name
+    status_filter: Option<String>,
+) -> Result<Vec<TallyExportRow>, AppError> {
     let conn_guard = state
         .conn
         .lock()
@@ -215,6 +197,26 @@ pub fn export_tally_excel(
         message: "No active database connection profile".to_string(),
     })?;
 
+    query_tally_export_rows_inner(conn, &date_from, &date_to, status_filter.as_deref())
+}
+
+// ======================== Export Commands ========================
+
+pub fn prepare_tally_export_data_inner(
+    conn: &rusqlite::Connection,
+    date_from: &str,
+    date_to: &str,
+) -> Result<Vec<TallyExportRow>, AppError> {
+    let rows = query_tally_export_rows_inner(conn, date_from, date_to, None)?;
+
+    if rows.is_empty() {
+        return Err(AppError::Export {
+            code: "ERR_TALLY_001".to_string(),
+            message: "No invoice data found for the selected date range".to_string(),
+        });
+    }
+
+    // Check if any customer in the date range lacks a Tally Customer Name
     let mut unmapped_stmt = conn
         .prepare(
             "SELECT DISTINCT c.customer_code, c.report_name
@@ -252,6 +254,29 @@ pub fn export_tally_excel(
             ),
         });
     }
+
+    Ok(rows)
+}
+
+/// Export invoices to Tally-format Excel
+#[tauri::command]
+pub fn export_tally_excel(
+    state: State<'_, DbState>,
+    date_from: String,
+    date_to: String,
+    output_path: String,
+) -> Result<ExportResult, AppError> {
+    let rows = {
+        let conn_guard = state
+            .conn
+            .lock()
+            .map_err(|e| AppError::Internal(format!("Failed to acquire connection lock: {}", e)))?;
+        let conn = conn_guard.as_ref().ok_or_else(|| AppError::Db {
+            code: "ERR_DB_002".to_string(),
+            message: "No active database connection profile".to_string(),
+        })?;
+        prepare_tally_export_data_inner(conn, &date_from, &date_to)?
+    };
 
     let exporter = TallyExcelExporter;
     let row_count = exporter.export(&rows, &output_path)?;
@@ -898,7 +923,7 @@ pub fn get_dashboard_metrics(state: State<'_, DbState>) -> Result<DashboardMetri
                 })
             },
         )
-        .unwrap_or_else(|_| GstSummaryBreakdown {
+        .unwrap_or(GstSummaryBreakdown {
             total_taxable: 0.0,
             total_cgst: 0.0,
             total_sgst: 0.0,
@@ -1155,28 +1180,11 @@ fn parse_address(addr: &str) -> (String, Option<String>, String, u32) {
     (addr1, addr2, loc, pin)
 }
 
-#[tauri::command]
-pub fn export_credit_notes_einvoice_json(
-    state: State<'_, DbState>,
-    date_from: String,
-    date_to: String,
-    output_path: String,
-) -> Result<ExportResult, AppError> {
-    log::info!(
-        "Exporting Credit Notes E-Invoice JSON: {} to {} -> {}",
-        date_from,
-        date_to,
-        output_path
-    );
-
-    let conn_guard = state
-        .conn
-        .lock()
-        .map_err(|e| AppError::Internal(format!("Failed to acquire connection lock: {}", e)))?;
-    let conn = conn_guard.as_ref().ok_or_else(|| AppError::Db {
-        code: "ERR_DB_002".to_string(),
-        message: "No active database connection profile".to_string(),
-    })?;
+pub fn collect_credit_notes_einvoice_docs_inner(
+    conn: &rusqlite::Connection,
+    date_from: &str,
+    date_to: &str,
+) -> Result<Vec<crate::models::einvoice_models::EInvoiceDoc>, AppError> {
 
     // 1. Fetch Seller / Company Profile Details
     let (
@@ -1418,7 +1426,6 @@ pub fn export_credit_notes_einvoice_json(
         })?;
 
         let mut item_list = Vec::new();
-        let mut sl_no_counter = 1;
 
         let mut doc_ass_val = 0.0;
         let mut doc_cgst_val = 0.0;
@@ -1426,7 +1433,7 @@ pub fn export_credit_notes_einvoice_json(
         let mut doc_igst_val = 0.0;
         let mut doc_tot_inv_val = 0.0;
 
-        for item_res in item_rows {
+        for (sl_no_counter, item_res) in (1..).zip(item_rows) {
             let (
                 _part_code,
                 part_name,
@@ -1481,11 +1488,11 @@ pub fn export_credit_notes_einvoice_json(
                 tot_amt: round_to_two(quantity * rate_pre_unit),
                 discount: 0.0,
                 pre_tax_val: 0.0,
-                ass_amt: ass_amt,
+                ass_amt,
                 gst_rt: round_to_two(gst_rt),
-                igst_amt: igst_amt,
-                cgst_amt: cgst_amt,
-                sgst_amt: sgst_amt,
+                igst_amt,
+                cgst_amt,
+                sgst_amt,
                 ces_rt: 0.0,
                 ces_amt: 0.0,
                 ces_non_advl_amt: 0.0,
@@ -1493,11 +1500,10 @@ pub fn export_credit_notes_einvoice_json(
                 state_ces_amt: 0.0,
                 state_ces_non_advl_amt: 0.0,
                 oth_chrg: 0.0,
-                tot_item_val: tot_item_val,
+                tot_item_val,
             };
 
             item_list.push(item);
-            sl_no_counter += 1;
         }
 
         if item_list.is_empty() {
@@ -1573,6 +1579,36 @@ pub fn export_credit_notes_einvoice_json(
         });
     }
 
+    Ok(docs)
+}
+
+#[tauri::command]
+pub fn export_credit_notes_einvoice_json(
+    state: State<'_, DbState>,
+    date_from: String,
+    date_to: String,
+    output_path: String,
+) -> Result<ExportResult, AppError> {
+    log::info!(
+        "Exporting Credit Notes E-Invoice JSON: {} to {} -> {}",
+        date_from,
+        date_to,
+        output_path
+    );
+
+    let docs = {
+        let conn_guard = state
+            .conn
+            .lock()
+            .map_err(|e| AppError::Internal(format!("Failed to acquire connection lock: {}", e)))?;
+        let conn = conn_guard.as_ref().ok_or_else(|| AppError::Db {
+            code: "ERR_DB_002".to_string(),
+            message: "No active database connection profile".to_string(),
+        })?;
+        collect_credit_notes_einvoice_docs_inner(conn, &date_from, &date_to)?
+    };
+    let count = docs.len();
+
     // Write to output path as pretty JSON
     let json_data = serde_json::to_string_pretty(&docs).map_err(|e| AppError::Export {
         code: "ERR_EINVOICE_009".to_string(),
@@ -1638,6 +1674,127 @@ mod tests {
         assert_eq!(format_state_code(""), "37");
         assert_eq!(format_state_code("  "), "37");
         assert_eq!(format_state_code("37AAECI7628F1ZF"), "37");
+    }
+
+    #[test]
+    fn test_query_tally_export_rows_parameterizes_register_code_and_status_filter() {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::database::migrate::run_migrations(&mut conn).unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO financial_years (id, label, start_date, end_date, is_active, is_locked)
+             VALUES (1, 'FY 2025-26', '2025-04-01', '2026-03-31', 1, 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO customers (id, customer_code, report_name, tally_customer_name)
+             VALUES (1, 'CUST-01', 'Acme Motors', 'Acme Tally')",
+            [],
+        )
+        .unwrap();
+        conn.execute("INSERT OR IGNORE INTO gst_rates (rate, description) VALUES (18.0, '18%')", []).unwrap();
+        conn.execute("INSERT OR IGNORE INTO hsn_master (hsn_code, description, gst_rate) VALUES ('8708', 'Auto', 18.0)", []).unwrap();
+        conn.execute("INSERT OR IGNORE INTO uoms (uom_code, uom_name) VALUES ('NOS', 'Nos')", []).unwrap();
+        conn.execute(
+            "INSERT INTO items (part_code, part_name, hsn_code, uom_code, default_gst_rate)
+             VALUES ('PART-01', 'Brake Pad', '8708', 'NOS', 18.0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO invoices (invoice_number, invoice_date, customer_id, financial_year_id, total_taxable, total_cgst, total_sgst, total_igst, total_cess, total_value, status)
+             VALUES ('INV-1', '2025-05-10', 1, 1, 100.0, 9.0, 9.0, 0.0, 0.0, 118.0, 'Verified')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO invoice_items (invoice_number, part_code, quantity, rate_pre_unit, assessable_value, cgst_rate, cgst_amount, sgst_rate, sgst_amount, igst_rate, igst_amount, total_value, hsn_code)
+             VALUES ('INV-1', 'PART-01', 1.0, 100.0, 100.0, 9.0, 9.0, 9.0, 9.0, 0.0, 0.0, 118.0, '8708')",
+            [],
+        )
+        .unwrap();
+        let literal_code = "TF' OR '1'='1";
+        conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES ('tally_register_code', ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [literal_code],
+        )
+        .unwrap();
+
+        let rows = query_tally_export_rows_inner(&conn, "2025-05-01", "2025-05-31", Some("Verified")).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].re_type, literal_code);
+
+        // SQL-injection-like status filter must match 0 rows safely
+        let injected = query_tally_export_rows_inner(&conn, "2025-05-01", "2025-05-31", Some("Verified' OR '1'='1")).unwrap();
+        assert_eq!(injected.len(), 0);
+    }
+
+    #[test]
+    fn test_prepare_tally_export_data_inner_blocks_unmapped_customer_and_returns_rows() {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::database::migrate::run_migrations(&mut conn).unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO financial_years (id, label, start_date, end_date, is_active, is_locked)
+             VALUES (1, 'FY 2025-26', '2025-04-01', '2026-03-31', 1, 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO customers (id, customer_code, report_name, tally_customer_name)
+             VALUES (1, 'CUST-UNMAPPED', 'Unmapped Corp', '')",
+            [],
+        )
+        .unwrap();
+        conn.execute("INSERT OR IGNORE INTO gst_rates (rate, description) VALUES (18.0, '18%')", []).unwrap();
+        conn.execute("INSERT OR IGNORE INTO hsn_master (hsn_code, description, gst_rate) VALUES ('8708', 'Auto', 18.0)", []).unwrap();
+        conn.execute("INSERT OR IGNORE INTO uoms (uom_code, uom_name) VALUES ('NOS', 'Nos')", []).unwrap();
+        conn.execute(
+            "INSERT INTO items (part_code, part_name, hsn_code, uom_code, default_gst_rate)
+             VALUES ('PART-01', 'Brake Pad', '8708', 'NOS', 18.0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO invoices (invoice_number, invoice_date, customer_id, financial_year_id, total_taxable, total_cgst, total_sgst, total_igst, total_cess, total_value, status)
+             VALUES ('INV-U1', '2025-05-10', 1, 1, 100.0, 9.0, 9.0, 0.0, 0.0, 118.0, 'Verified')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO invoice_items (invoice_number, part_code, quantity, rate_pre_unit, assessable_value, cgst_rate, cgst_amount, sgst_rate, sgst_amount, igst_rate, igst_amount, total_value, hsn_code)
+             VALUES ('INV-U1', 'PART-01', 1.0, 100.0, 100.0, 9.0, 9.0, 9.0, 9.0, 0.0, 0.0, 118.0, '8708')",
+            [],
+        )
+        .unwrap();
+
+        let err = prepare_tally_export_data_inner(&conn, "2025-05-01", "2025-05-31").unwrap_err();
+        assert!(format!("{:?}", err).contains("ERR_TALLY_UNMAPPED_CUSTOMERS"));
+
+        conn.execute(
+            "UPDATE customers SET tally_customer_name = 'Unmapped Corp Tally' WHERE id = 1",
+            [],
+        )
+        .unwrap();
+        let rows = prepare_tally_export_data_inner(&conn, "2025-05-01", "2025-05-31").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].inv_no, "INV-U1");
+    }
+
+    #[test]
+    fn test_collect_credit_notes_einvoice_docs_inner_returns_empty_error_when_no_rows() {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::database::migrate::run_migrations(&mut conn).unwrap();
+        conn.execute(
+            "INSERT INTO company_profile (id, company_name, legal_name, gstin, address1, location, pincode, state_code)
+             VALUES (1, 'Acme', 'Acme Pvt Ltd', '33AAAAA0000A1Z5', '1 Main St', 'Chennai', '600001', '33')
+             ON CONFLICT(id) DO UPDATE SET legal_name = excluded.legal_name, gstin = excluded.gstin, address1 = excluded.address1, location = excluded.location, pincode = excluded.pincode, state_code = excluded.state_code",
+            [],
+        )
+        .unwrap();
+
+        let err = collect_credit_notes_einvoice_docs_inner(&conn, "2025-05-01", "2025-05-31").unwrap_err();
+        assert!(format!("{:?}", err).contains("ERR_EINVOICE_008"));
     }
 }
 

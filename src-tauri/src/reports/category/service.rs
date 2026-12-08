@@ -1,5 +1,4 @@
 use std::time::Instant;
-use rusqlite::params;
 use crate::reports::common::{ReportContext, ReportError, ReportMetadata, ReportResult};
 use crate::reports::constants::{CATEGORY_REPORT_NAME, CATEGORY_REPORT_VERSION};
 use crate::reports::category::models::{CategoryReportFilter, CategorySalesRow, CategoryCustomerBreakdownRow, CategoryGrandTotals};
@@ -36,8 +35,10 @@ impl CategoryReportService {
         let rows = CategoryReportRepository::fetch_category_sales(ctx.conn, &filter)?;
 
         // 3. Compute Grand Totals & Analytics
-        let mut grand_totals = CategoryGrandTotals::default();
-        grand_totals.total_categories = rows.len() as u32;
+        let mut grand_totals = CategoryGrandTotals {
+            total_categories: rows.len() as u32,
+            ..Default::default()
+        };
 
         for r in &rows {
             grand_totals.total_customers += r.customer_count;
@@ -64,7 +65,7 @@ impl CategoryReportService {
 
         // 4. Construct Metadata
         let total_records = rows.len() as u32;
-        let total_pages = if total_records == 0 { 1 } else { (total_records + page_size - 1) / page_size };
+        let total_pages = if total_records == 0 { 1 } else { total_records.div_ceil(page_size) };
         let filter_hash = format!("{:?}", filter);
 
         let metadata = ReportMetadata {
@@ -85,11 +86,7 @@ impl CategoryReportService {
             "Category Report generated: {} rows returned in {} ms for user {}",
             total_records, elapsed_ms, user
         );
-
-        let _ = ctx.conn.execute(
-            "INSERT INTO audit_log (event_type, table_name, record_id, changed_by, old_values, new_values) VALUES (?, ?, ?, ?, ?, ?)",
-            params!["REPORT_GENERATED", "invoices", "category_sales_report", user, Option::<String>::None, details],
-        );
+        crate::reports::common::record_report_audit(ctx, "category_sales_report", &details)?;
 
         Ok(ReportResult {
             metadata,

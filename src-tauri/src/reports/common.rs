@@ -37,6 +37,21 @@ pub struct ReportContext<'a> {
     pub user_name: Option<String>,
 }
 
+/// Records report generation telemetry in `audit_log` using the canonical schema columns.
+pub fn record_report_audit(
+    ctx: &ReportContext<'_>,
+    report_id: &str,
+    details: &str,
+) -> Result<(), ReportError> {
+    let user = ctx.user_name.as_deref().unwrap_or("System");
+    let action = format!("REPORT_GENERATED ({})", user);
+    ctx.conn.execute(
+        "INSERT INTO audit_log (user_action, table_name, record_id, old_value, new_value) VALUES (?, ?, ?, ?, ?)",
+        rusqlite::params![action, "invoices", report_id, Option::<String>::None, details],
+    )?;
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../src/types/bindings/ReportCapabilities.ts")]
 pub struct ReportCapabilities {

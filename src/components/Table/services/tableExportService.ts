@@ -1,5 +1,6 @@
 import { ColumnDefinition } from "../types";
 import { TableTelemetry } from "./tableTelemetry";
+import { escapeHtml, formatCsvCell } from "../../../utils/exportSanitizer";
 
 export interface ExportOptions<T> {
   filename: string;
@@ -33,8 +34,7 @@ export class TableExportService {
               : c.sortAccessor
               ? c.sortAccessor(row)
               : (row as any)[c.id];
-            const strVal = rawVal == null ? "" : String(rawVal);
-            return `"${strVal.replace(/"/g, '""')}"`;
+            return formatCsvCell(rawVal);
           })
           .join(",");
         rows.push(line);
@@ -91,11 +91,12 @@ export class TableExportService {
     const printWin = window.open("", "_blank");
     if (!printWin) return;
 
+    const safeTitle = escapeHtml(filename);
     const html = `
       <!DOCTYPE html>
       <html>
         <head>
-          <title>${filename}</title>
+          <title>${safeTitle}</title>
           <style>
             body { font-family: sans-serif; font-size: 12px; margin: 20px; }
             h2 { margin-bottom: 10px; font-family: serif; }
@@ -105,12 +106,12 @@ export class TableExportService {
           </style>
         </head>
         <body>
-          <h2>${filename}</h2>
-          <p>Generated on ${new Date().toLocaleString()} - Total Records: ${data.length}</p>
+          <h2>${safeTitle}</h2>
+          <p>Generated on ${escapeHtml(new Date().toLocaleString())} - Total Records: ${data.length}</p>
           <table>
             <thead>
               <tr>
-                ${exportableCols.map((c) => `<th>${c.title}</th>`).join("")}
+                ${exportableCols.map((c) => `<th>${escapeHtml(c.title)}</th>`).join("")}
               </tr>
             </thead>
             <tbody>
@@ -123,7 +124,7 @@ export class TableExportService {
                       const val = c.exportFormatter
                         ? c.exportFormatter(row)
                         : (row as any)[c.id] ?? "";
-                      return `<td>${val}</td>`;
+                      return `<td>${escapeHtml(val)}</td>`;
                     })
                     .join("")}
                 </tr>

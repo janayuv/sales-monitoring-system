@@ -106,7 +106,6 @@ pub fn commit_import_batch(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::database::migrate::run_migrations;
     use rusqlite::{params, Connection};
 

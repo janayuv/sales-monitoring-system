@@ -76,8 +76,17 @@ impl CreditNoteService {
         let (cust_name, cust_gstin, cust_addr, cust_state, cust_pin) = cust_row;
         let cust_pan = extract_pan(&cust_gstin);
 
+        type CompanyProfileSnapshot = (
+            Option<String>,
+            Option<String>,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+
         // 4. Load Company Profile details for snapshot
-        let comp_row: (Option<String>, Option<String>, String, Option<String>, Option<String>, Option<String>) = conn.query_row(
+        let comp_row: CompanyProfileSnapshot = conn.query_row(
             "SELECT company_name, gstin, COALESCE(address1, '') || ' ' || COALESCE(address2, '') || ' ' || COALESCE(location, ''), state_code, pan, email FROM company_profile WHERE id = 1",
             [],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),

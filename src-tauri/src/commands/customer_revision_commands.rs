@@ -37,6 +37,7 @@ fn paise_to_float(val: i64) -> f64 {
 }
 
 /// Helper to log timeline events
+#[allow(clippy::too_many_arguments)]
 fn log_event(
     tx: &Connection,
     debit_note_id: Option<i64>,
@@ -110,10 +111,8 @@ pub fn get_customer_parts(
         message: format!("Failed to query customer price master: {e}"),
     })?;
 
-    for r in cpm_rows {
-        if let Ok(part) = r {
-            parts_map.insert(part.part_number.clone(), part);
-        }
+    for part in cpm_rows.flatten() {
+        parts_map.insert(part.part_number.clone(), part);
     }
 
     // 2. Fetch distinct parts and latest rate from invoice_items for this customer
@@ -142,17 +141,15 @@ pub fn get_customer_parts(
         message: format!("Failed to query customer invoice items: {e}"),
     })?;
 
-    for r in inv_rows {
-        if let Ok((part_code, part_name, rate, uom, hsn)) = r {
-            parts_map.entry(part_code.clone()).or_insert_with(|| CustomerPartRow {
-                part_number: part_code,
-                part_description: part_name,
-                current_price: rate,
-                source: "Invoice History".to_string(),
-                uom_code: uom,
-                hsn_code: hsn,
-            });
-        }
+    for (part_code, part_name, rate, uom, hsn) in inv_rows.flatten() {
+        parts_map.entry(part_code.clone()).or_insert_with(|| CustomerPartRow {
+            part_number: part_code,
+            part_description: part_name,
+            current_price: rate,
+            source: "Invoice History".to_string(),
+            uom_code: uom,
+            hsn_code: hsn,
+        });
     }
 
     // 3. Fallback to general items catalog if no customer-specific parts exist
@@ -178,10 +175,8 @@ pub fn get_customer_parts(
             message: format!("Failed to query items master: {e}"),
         })?;
 
-        for r in items_rows {
-            if let Ok(part) = r {
-                parts_map.insert(part.part_number.clone(), part);
-            }
+        for part in items_rows.flatten() {
+            parts_map.insert(part.part_number.clone(), part);
         }
     }
 
@@ -221,10 +216,8 @@ pub fn get_all_items(
     })?;
 
     let mut list = Vec::new();
-    for r in rows {
-        if let Ok(item) = r {
-            list.push(item);
-        }
+    for item in rows.flatten() {
+        list.push(item);
     }
     Ok(list)
 }
@@ -297,20 +290,14 @@ pub fn get_customer_price_master(
 
 /// Save or update a Customer Price Master entry (auto-closing open-ended NULL dates and logging history)
 #[tauri::command]
-pub fn save_customer_price_master(
-    state: State<'_, DbState>,
+pub fn save_customer_price_master_inner(
+    conn: &mut rusqlite::Connection,
     customer_id: i64,
     part_number: String,
     new_price: f64,
     effective_date: String,
     user_name: String,
 ) -> Result<(), AppError> {
-    let mut conn_guard = state.conn.lock().map_err(|e| AppError::Internal(format!("lock: {e}")))?;
-    let conn = conn_guard.as_mut().ok_or_else(|| AppError::Db {
-        code: "ERR_DB_002".to_string(),
-        message: "No active database connection profile".to_string(),
-    })?;
-
     let tx = conn.transaction().map_err(|e| AppError::Db {
         code: "ERR_DB_003".to_string(),
         message: format!("Begin tx failed: {e}"),
@@ -374,26 +361,39 @@ pub fn save_customer_price_master(
     Ok(())
 }
 
-/// Fetch price history
 #[tauri::command]
-pub fn get_customer_price_history(
+pub fn save_customer_price_master(
     state: State<'_, DbState>,
-    customer_id: Option<i64>,
-    part_number: Option<String>,
-) -> Result<Vec<CustomerPriceHistoryRow>, AppError> {
-    let conn_guard = state.conn.lock().map_err(|e| AppError::Internal(format!("lock: {e}")))?;
-    let conn = conn_guard.as_ref().ok_or_else(|| AppError::Db {
+    customer_id: i64,
+    part_number: String,
+    new_price: f64,
+    effective_date: String,
+    user_name: String,
+) -> Result<(), AppError> {
+    let mut conn_guard = state.conn.lock().map_err(|e| AppError::Internal(format!("lock: {e}")))?;
+    let conn = conn_guard.as_mut().ok_or_else(|| AppError::Db {
         code: "ERR_DB_002".to_string(),
         message: "No active database connection profile".to_string(),
     })?;
+    save_customer_price_master_inner(conn, customer_id, part_number, new_price, effective_date, user_name)
+}
 
+/// Fetch price history
+pub fn get_customer_price_history_inner(
+    conn: &rusqlite::Connection,
+    customer_id: Option<i64>,
+    part_number: Option<String>,
+) -> Result<Vec<CustomerPriceHistoryRow>, AppError> {
     let mut sql = "SELECT id, company_id, customer_id, part_number, old_price, new_price, difference, effective_date, revision_no, changed_by, changed_at
                    FROM customer_price_history WHERE 1=1".to_string();
-    if customer_id.is_some() {
-        sql.push_str(" AND customer_id = ?1");
+    let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+    if let Some(cid) = customer_id {
+        sql.push_str(" AND customer_id = ?");
+        params_vec.push(Box::new(cid));
     }
-    if part_number.is_some() {
-        sql.push_str(" AND part_number = ?2");
+    if let Some(ref part) = part_number {
+        sql.push_str(" AND part_number = ?");
+        params_vec.push(Box::new(part.clone()));
     }
     sql.push_str(" ORDER BY changed_at DESC");
 
@@ -402,8 +402,9 @@ pub fn get_customer_price_history(
         message: format!("Prepare price history query failed: {e}"),
     })?;
 
+    let params_refs: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|b| b.as_ref()).collect();
     let rows = stmt
-        .query_map(params![customer_id, part_number], |row| {
+        .query_map(params_refs.as_slice(), |row| {
             Ok(CustomerPriceHistoryRow {
                 id: Some(row.get(0)?),
                 company_id: row.get(1)?,
@@ -433,10 +434,24 @@ pub fn get_customer_price_history(
     Ok(list)
 }
 
-/// Create a new Price Revision sheet
 #[tauri::command]
-pub fn create_customer_price_revision(
+pub fn get_customer_price_history(
     state: State<'_, DbState>,
+    customer_id: Option<i64>,
+    part_number: Option<String>,
+) -> Result<Vec<CustomerPriceHistoryRow>, AppError> {
+    let conn_guard = state.conn.lock().map_err(|e| AppError::Internal(format!("lock: {e}")))?;
+    let conn = conn_guard.as_ref().ok_or_else(|| AppError::Db {
+        code: "ERR_DB_002".to_string(),
+        message: "No active database connection profile".to_string(),
+    })?;
+    get_customer_price_history_inner(conn, customer_id, part_number)
+}
+
+/// Create a new Price Revision sheet
+#[allow(clippy::too_many_arguments)]
+pub fn create_customer_price_revision_inner(
+    conn: &mut rusqlite::Connection,
     customer_id: i64,
     revision_no: String,
     effective_from: String,
@@ -447,12 +462,6 @@ pub fn create_customer_price_revision(
     items: Vec<CustomerPriceRevisionItemRow>,
     user_name: String,
 ) -> Result<i64, AppError> {
-    let mut conn_guard = state.conn.lock().map_err(|e| AppError::Internal(format!("lock: {e}")))?;
-    let conn = conn_guard.as_mut().ok_or_else(|| AppError::Db {
-        code: "ERR_DB_002".to_string(),
-        message: "No active database connection profile".to_string(),
-    })?;
-
     let tx = conn.transaction().map_err(|e| AppError::Db {
         code: "ERR_DB_003".to_string(),
         message: format!("Begin tx failed: {e}"),
@@ -461,7 +470,7 @@ pub fn create_customer_price_revision(
     let uuid = format!("rev-{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0));
 
     tx.execute(
-        "INSERT INTO customer_price_revisions (uuid, customer_id, revision_no, effective_from, customer_reference, customer_reference_date, customer_po, remarks, status, created_by)
+        "INSERT INTO customer_price_revisions (uuid, customer_id, revision_no, effective_from, customer_reference, customer_ref_date, customer_po_ref, remarks, status, created_by)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Draft', ?)",
         params![uuid, customer_id, revision_no, effective_from, customer_reference, customer_reference_date, customer_po, remarks, user_name],
     )
@@ -505,29 +514,55 @@ pub fn create_customer_price_revision(
     Ok(revision_id)
 }
 
-/// Fetch list of revisions
 #[tauri::command]
-pub fn get_customer_price_revisions(
+#[allow(clippy::too_many_arguments)]
+pub fn create_customer_price_revision(
     state: State<'_, DbState>,
-    customer_id: Option<i64>,
-) -> Result<Vec<CustomerPriceRevisionRow>, AppError> {
-    let conn_guard = state.conn.lock().map_err(|e| AppError::Internal(format!("lock: {e}")))?;
-    let conn = conn_guard.as_ref().ok_or_else(|| AppError::Db {
+    customer_id: i64,
+    revision_no: String,
+    effective_from: String,
+    customer_reference: Option<String>,
+    customer_reference_date: Option<String>,
+    customer_po: Option<String>,
+    remarks: Option<String>,
+    items: Vec<CustomerPriceRevisionItemRow>,
+    user_name: String,
+) -> Result<i64, AppError> {
+    let mut conn_guard = state.conn.lock().map_err(|e| AppError::Internal(format!("lock: {e}")))?;
+    let conn = conn_guard.as_mut().ok_or_else(|| AppError::Db {
         code: "ERR_DB_002".to_string(),
         message: "No active database connection profile".to_string(),
     })?;
+    create_customer_price_revision_inner(
+        conn,
+        customer_id,
+        revision_no,
+        effective_from,
+        customer_reference,
+        customer_reference_date,
+        customer_po,
+        remarks,
+        items,
+        user_name,
+    )
+}
 
+/// Fetch list of revisions
+pub fn get_customer_price_revisions_inner(
+    conn: &rusqlite::Connection,
+    customer_id: Option<i64>,
+) -> Result<Vec<CustomerPriceRevisionRow>, AppError> {
     let sql = match customer_id {
-        Some(_) => "SELECT r.id, r.uuid, r.company_id, r.customer_id, c.report_name, c.customer_code, r.parent_revision_id, r.revision_no, r.effective_from, r.customer_reference, r.customer_reference_date, r.customer_po, r.remarks, r.status, r.version, r.workflow_version, r.created_by, r.created_date, r.updated_at
+        Some(_) => "SELECT r.id, COALESCE(r.uuid, 'rev-' || r.id), r.company_id, r.customer_id, c.report_name, c.customer_code, r.parent_revision_id, r.revision_no, r.effective_from, r.customer_reference, r.customer_ref_date, r.customer_po_ref, r.remarks, r.status, r.version, r.workflow_version, r.created_by, r.created_at, r.updated_at
                    FROM customer_price_revisions r
                    JOIN customers c ON r.customer_id = c.id
                    WHERE r.customer_id = ? AND r.is_deleted = 0
-                   ORDER BY r.created_date DESC",
-        None => "SELECT r.id, r.uuid, r.company_id, r.customer_id, c.report_name, c.customer_code, r.parent_revision_id, r.revision_no, r.effective_from, r.customer_reference, r.customer_reference_date, r.customer_po, r.remarks, r.status, r.version, r.workflow_version, r.created_by, r.created_date, r.updated_at
+                   ORDER BY r.created_at DESC",
+        None => "SELECT r.id, COALESCE(r.uuid, 'rev-' || r.id), r.company_id, r.customer_id, c.report_name, c.customer_code, r.parent_revision_id, r.revision_no, r.effective_from, r.customer_reference, r.customer_ref_date, r.customer_po_ref, r.remarks, r.status, r.version, r.workflow_version, r.created_by, r.created_at, r.updated_at
                  FROM customer_price_revisions r
                  JOIN customers c ON r.customer_id = c.id
                  WHERE r.is_deleted = 0
-                 ORDER BY r.created_date DESC",
+                 ORDER BY r.created_at DESC",
     };
 
     let mut stmt = conn.prepare(sql).map_err(|e| AppError::Db {
@@ -578,21 +613,27 @@ pub fn get_customer_price_revisions(
     Ok(list)
 }
 
-/// Fetch single revision header + lines
 #[tauri::command]
-pub fn get_customer_price_revision_details(
+pub fn get_customer_price_revisions(
     state: State<'_, DbState>,
-    revision_id: i64,
-) -> Result<(CustomerPriceRevisionRow, Vec<CustomerPriceRevisionItemRow>), AppError> {
+    customer_id: Option<i64>,
+) -> Result<Vec<CustomerPriceRevisionRow>, AppError> {
     let conn_guard = state.conn.lock().map_err(|e| AppError::Internal(format!("lock: {e}")))?;
     let conn = conn_guard.as_ref().ok_or_else(|| AppError::Db {
         code: "ERR_DB_002".to_string(),
         message: "No active database connection profile".to_string(),
     })?;
+    get_customer_price_revisions_inner(conn, customer_id)
+}
 
+/// Fetch single revision header + lines
+pub fn get_customer_price_revision_details_inner(
+    conn: &rusqlite::Connection,
+    revision_id: i64,
+) -> Result<(CustomerPriceRevisionRow, Vec<CustomerPriceRevisionItemRow>), AppError> {
     let header: CustomerPriceRevisionRow = conn
         .query_row(
-            "SELECT r.id, r.uuid, r.company_id, r.customer_id, c.report_name, c.customer_code, r.parent_revision_id, r.revision_no, r.effective_from, r.customer_reference, r.customer_reference_date, r.customer_po, r.remarks, r.status, r.version, r.workflow_version, r.created_by, r.created_date, r.updated_at
+            "SELECT r.id, COALESCE(r.uuid, 'rev-' || r.id), r.company_id, r.customer_id, c.report_name, c.customer_code, r.parent_revision_id, r.revision_no, r.effective_from, r.customer_reference, r.customer_ref_date, r.customer_po_ref, r.remarks, r.status, r.version, r.workflow_version, r.created_by, r.created_at, r.updated_at
              FROM customer_price_revisions r
              JOIN customers c ON r.customer_id = c.id
              WHERE r.id = ? AND r.is_deleted = 0",
@@ -669,6 +710,19 @@ pub fn get_customer_price_revision_details(
     Ok((header, items))
 }
 
+#[tauri::command]
+pub fn get_customer_price_revision_details(
+    state: State<'_, DbState>,
+    revision_id: i64,
+) -> Result<(CustomerPriceRevisionRow, Vec<CustomerPriceRevisionItemRow>), AppError> {
+    let conn_guard = state.conn.lock().map_err(|e| AppError::Internal(format!("lock: {e}")))?;
+    let conn = conn_guard.as_ref().ok_or_else(|| AppError::Db {
+        code: "ERR_DB_002".to_string(),
+        message: "No active database connection profile".to_string(),
+    })?;
+    get_customer_price_revision_details_inner(conn, revision_id)
+}
+
 /// Parse Excel price revision file using calamine
 #[tauri::command]
 pub fn parse_customer_revision_excel(file_path: String) -> Result<RevisionExcelParseResult, AppError> {
@@ -704,7 +758,7 @@ pub fn parse_customer_revision_excel(file_path: String) -> Result<RevisionExcelP
         rows_read += 1;
         let row_num = idx + 1;
 
-        let part_code = match row.get(0) {
+        let part_code = match row.first() {
             Some(Data::String(s)) => s.trim().to_string(),
             Some(Data::Float(f)) => format!("{}", *f as i64),
             Some(Data::Int(i)) => i.to_string(),
@@ -812,6 +866,7 @@ pub fn export_customer_revision_template(output_path: String) -> Result<(), AppE
 
 /// Dry-run simulation of debit note recoveries without persisting database changes
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn simulate_customer_debit_note_recovery(
     state: State<'_, DbState>,
     customer_id: i64,
@@ -1027,6 +1082,7 @@ pub fn simulate_customer_debit_note_recovery(
 
 /// Generate Customer Debit Note & Annexure inside a SINGLE database transaction
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn generate_customer_debit_note(
     state: State<'_, DbState>,
     customer_id: i64,
@@ -1469,20 +1525,19 @@ pub fn list_customer_debit_notes(
     Ok(list)
 }
 
+pub type CustomerDebitNoteDetailsTuple = (
+    CustomerDebitNoteRow,
+    Vec<CustomerDebitNoteInvoiceMapRow>,
+    Vec<CustomerDebitNoteEventRow>,
+    Vec<CustomerDebitNoteApprovalRow>,
+);
+
 /// Fetch debit note header, invoice lock mapping lines, timeline events, and approvals
 #[tauri::command]
 pub fn get_customer_debit_note_details(
     state: State<'_, DbState>,
     debit_note_id: i64,
-) -> Result<
-    (
-        CustomerDebitNoteRow,
-        Vec<CustomerDebitNoteInvoiceMapRow>,
-        Vec<CustomerDebitNoteEventRow>,
-        Vec<CustomerDebitNoteApprovalRow>,
-    ),
-    AppError,
-> {
+) -> Result<CustomerDebitNoteDetailsTuple, AppError> {
     let conn_guard = state.conn.lock().map_err(|e| AppError::Internal(format!("lock: {e}")))?;
     let conn = conn_guard.as_ref().ok_or_else(|| AppError::Db {
         code: "ERR_DB_002".to_string(),
@@ -1907,9 +1962,11 @@ pub fn update_customer_debit_note_lines(
         }
     }
 
+    type ActiveDebitNoteLineTuple = (i64, String, f64, i64, i64, i64, i64, i64, i64);
+
     // 6. Identify removed mappings
     let remaining_set: std::collections::HashSet<i64> = remaining_map_ids.iter().cloned().collect();
-    let removed_lines: Vec<&(i64, String, f64, i64, i64, i64, i64, i64, i64)> = active_lines
+    let removed_lines: Vec<&ActiveDebitNoteLineTuple> = active_lines
         .iter()
         .filter(|l| !remaining_set.contains(&l.0))
         .collect();
@@ -2436,6 +2493,106 @@ mod tests {
         let diff = new_price - old_price;
         assert_eq!(diff, 5.50);
         assert_eq!(float_to_paise(diff), 550);
+    }
+
+    fn setup_customer_revision_db() -> rusqlite::Connection {
+        let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::database::migrate::run_migrations(&mut conn).unwrap();
+        conn.execute(
+            "INSERT INTO customers (id, customer_code, report_name) VALUES (1, 'CUST-01', 'Acme Auto')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO gst_rates (rate, description) VALUES (18.0, 'GST 18%')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO hsn_master (hsn_code, description, gst_rate) VALUES ('8708', 'Auto Parts', 18.0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO uoms (uom_code, uom_name) VALUES ('NOS', 'Numbers')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO items (part_code, part_name, hsn_code, uom_code, default_gst_rate) VALUES ('PART-01', 'Brake Shoe', '8708', 'NOS', 18.0)",
+            [],
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn test_customer_price_master_and_history_roundtrip() {
+        let mut conn = setup_customer_revision_db();
+        save_customer_price_master_inner(
+            &mut conn,
+            1,
+            "PART-01".to_string(),
+            125.50,
+            "2026-04-01".to_string(),
+            "Tester".to_string(),
+        )
+        .unwrap();
+
+        let all_history = get_customer_price_history_inner(&conn, None, None).unwrap();
+        assert_eq!(all_history.len(), 1);
+        assert_eq!(all_history[0].difference, 125.50);
+
+        let filtered_part =
+            get_customer_price_history_inner(&conn, None, Some("PART-01".to_string())).unwrap();
+        assert_eq!(filtered_part.len(), 1);
+
+        let filtered_both =
+            get_customer_price_history_inner(&conn, Some(1), Some("PART-01".to_string())).unwrap();
+        assert_eq!(filtered_both.len(), 1);
+    }
+
+    #[test]
+    fn test_customer_price_revision_create_list_and_details() {
+        let mut conn = setup_customer_revision_db();
+        let items = vec![CustomerPriceRevisionItemRow {
+            id: None,
+            revision_id: 0,
+            part_number: "PART-01".to_string(),
+            part_description: Some("Brake Shoe".to_string()),
+            old_price: 100.0,
+            new_price: 115.0,
+            difference: 15.0,
+            price_source: "Manual Entry".to_string(),
+            remarks: None,
+        }];
+
+        let rev_id = create_customer_price_revision_inner(
+            &mut conn,
+            1,
+            "REV-2026-001".to_string(),
+            "2026-04-01".to_string(),
+            Some("CR-99".to_string()),
+            Some("2026-03-25".to_string()),
+            Some("PO-555".to_string()),
+            Some("Annual hike".to_string()),
+            items,
+            "Tester".to_string(),
+        )
+        .unwrap();
+
+        let list = get_customer_price_revisions_inner(&conn, Some(1)).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].revision_no, "REV-2026-001");
+        assert_eq!(list[0].customer_reference.as_deref(), Some("CR-99"));
+        assert_eq!(list[0].customer_reference_date.as_deref(), Some("2026-03-25"));
+        assert_eq!(list[0].customer_po.as_deref(), Some("PO-555"));
+        assert_eq!(list[0].version, 1);
+
+        let (header, detail_items) = get_customer_price_revision_details_inner(&conn, rev_id).unwrap();
+        assert_eq!(header.id, Some(rev_id));
+        assert_eq!(detail_items.len(), 1);
+        assert_eq!(detail_items[0].difference, 15.0);
     }
 }
 

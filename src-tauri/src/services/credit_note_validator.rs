@@ -153,37 +153,50 @@ impl CreditNoteValidator {
                 });
             }
 
-            // 2. Credited Value constraint: line total must not exceed original invoice line total
-            // We calculate assessable value first
-            let assessable_value = item_payload.quantity * item_payload.rate_pre_unit;
-            
-            // Calculate tax amounts
-            let cgst_amount = (assessable_value * existing_item.cgst_rate / 100.0).round();
-            let sgst_amount = (assessable_value * existing_item.sgst_rate / 100.0).round();
-            let igst_amount = (assessable_value * existing_item.igst_rate / 100.0).round();
-            let total_line_value = assessable_value + cgst_amount + sgst_amount + igst_amount;
+            // 2. Credited Value constraint: line total must not exceed original invoice line total (in integer paise)
+            let total_line_paise = Self::compute_line_total_paise(
+                item_payload.quantity,
+                item_payload.rate_pre_unit,
+                existing_item.cgst_rate,
+                existing_item.sgst_rate,
+                existing_item.igst_rate,
+            );
+            let orig_total_line_paise = Self::compute_line_total_paise(
+                existing_item.original_quantity,
+                existing_item.original_rate_pre_unit,
+                existing_item.cgst_rate,
+                existing_item.sgst_rate,
+                existing_item.igst_rate,
+            );
 
-            // Compute original invoice line total value:
-            // The original total value can be derived or stored. Here it is stored in existing_item.
-            // Wait, existing_item.original_quantity * existing_item.original_rate_pre_unit + taxes
-            let orig_assessable = existing_item.original_quantity * existing_item.original_rate_pre_unit;
-            let orig_cgst = (orig_assessable * existing_item.cgst_rate / 100.0).round();
-            let orig_sgst = (orig_assessable * existing_item.sgst_rate / 100.0).round();
-            let orig_igst = (orig_assessable * existing_item.igst_rate / 100.0).round();
-            let orig_total_line_value = orig_assessable + orig_cgst + orig_sgst + orig_igst;
-
-            if total_line_value > orig_total_line_value {
+            if total_line_paise > orig_total_line_paise {
                 return Err(AppError::Validation {
                     code: "ERR_VAL_003".to_string(),
                     message: format!(
                         "Credited total value ({:.2}) cannot exceed original invoice line total value ({:.2})",
-                        total_line_value, orig_total_line_value
+                        total_line_paise as f64 / 100.0,
+                        orig_total_line_paise as f64 / 100.0
                     ),
                 });
             }
         }
 
         Ok(())
+    }
+
+    fn compute_line_total_paise(
+        quantity: f64,
+        rate_pre_unit: f64,
+        cgst_rate: f64,
+        sgst_rate: f64,
+        igst_rate: f64,
+    ) -> i64 {
+        let rate_paise = (rate_pre_unit * 100.0).round() as i64;
+        let assessable_paise = (quantity * rate_paise as f64).round() as i64;
+        let cgst_paise = (assessable_paise as f64 * cgst_rate / 100.0).round() as i64;
+        let sgst_paise = (assessable_paise as f64 * sgst_rate / 100.0).round() as i64;
+        let igst_paise = (assessable_paise as f64 * igst_rate / 100.0).round() as i64;
+        assessable_paise + cgst_paise + sgst_paise + igst_paise
     }
 
     pub fn validate_period_lock(conn: &Connection, date_str: &str) -> Result<(), AppError> {
@@ -198,5 +211,69 @@ impl CreditNoteValidator {
             });
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::database_models::CreditNoteItemUpdatePayload;
+
+    #[test]
+    fn test_validate_controlled_edit_uses_paise_precision() {
+        let existing_items = vec![CreditNoteItemRow {
+            id: Some(1),
+            credit_note_number: "CN-1".to_string(),
+            invoice_item_id: 10,
+            part_code: "PART-01".to_string(),
+            original_quantity: 1.0,
+            quantity: 1.0,
+            original_rate_pre_unit: 105.0,
+            rate_pre_unit: 105.0,
+            assessable_value: 105.0,
+            cgst_rate: 9.0,
+            cgst_amount: 9.45,
+            sgst_rate: 9.0,
+            sgst_amount: 9.45,
+            igst_rate: 0.0,
+            igst_amount: 0.0,
+            total_value: 123.90,
+            frozen_unit_of_measure: None,
+        }];
+
+        // Rate 105.004 rounds to 10500 paise (same as 105.00), so paise total matches 12390
+        let valid_payload = CreditNoteUpdatePayload {
+            credit_note_number: "CN-1".to_string(),
+            new_credit_note_number: None,
+            credit_note_date: "2025-05-10".to_string(),
+            reason: Some("Price check".to_string()),
+            remarks: None,
+            expected_revision_no: 1,
+            items: vec![CreditNoteItemUpdatePayload {
+                invoice_item_id: 10,
+                quantity: 1.0,
+                rate_pre_unit: 105.004,
+            }],
+        };
+
+        assert!(
+            CreditNoteValidator::validate_controlled_edit(&valid_payload, &existing_items).is_ok(),
+            "Paise-equivalent rate (105.004 -> 10500 paise) must be allowed"
+        );
+
+        // Rate 105.01 rounds to 10501 paise -> exceeds 12390 paise
+        let over_payload = CreditNoteUpdatePayload {
+            items: vec![CreditNoteItemUpdatePayload {
+                invoice_item_id: 10,
+                quantity: 1.0,
+                rate_pre_unit: 105.01,
+            }],
+            ..valid_payload
+        };
+
+        assert!(
+            CreditNoteValidator::validate_controlled_edit(&over_payload, &existing_items).is_err(),
+            "Rate exceeding original paise total must be rejected"
+        );
     }
 }

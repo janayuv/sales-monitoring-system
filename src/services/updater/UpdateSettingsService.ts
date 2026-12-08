@@ -15,6 +15,7 @@
  */
 import { invoke } from "@tauri-apps/api/core";
 import { UpdateChannel } from "../../types/updater";
+import { formatErrorMessage, isDbNotConnectedError } from "../../utils/errorUtils";
 
 const LOCAL_STORAGE_PREFIX = "updater_settings_";
 const isTauri = typeof window !== "undefined" && ("__TAURI_INTERNALS__" in window || "__TAURI__" in window);
@@ -41,8 +42,13 @@ export class UpdateSettingsService {
       // Fallback to memory cache during early boot / database initialization lockouts
       const cached = memoryCache.get(key);
       if (cached !== undefined) return cached;
-      
-      console.warn(`Database setting fetch failed for ${key} during startup; utilizing default fallback:`, e);
+
+      if (!isDbNotConnectedError(e)) {
+        console.warn(
+          `Database setting fetch failed for ${key} during startup; utilizing default fallback:`,
+          formatErrorMessage(e),
+        );
+      }
       return defaultVal;
     }
   }
@@ -65,7 +71,12 @@ export class UpdateSettingsService {
       });
     } catch (e) {
       // Database is disconnected, busy, or migrating; relies on memory cache
-      console.warn(`Database setting write failed for ${key}, using memory cache fallback:`, e);
+      if (!isDbNotConnectedError(e)) {
+        console.warn(
+          `Database setting write failed for ${key}, using memory cache fallback:`,
+          formatErrorMessage(e),
+        );
+      }
     }
   }
 

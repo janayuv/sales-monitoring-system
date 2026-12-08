@@ -1,5 +1,6 @@
 import { InvoiceSummary } from "../../../types";
 import { TableFilters } from "../types/register";
+import { formatCsvCell } from "../../../utils/exportSanitizer";
 
 export function generateCSVContent(
   invoices: InvoiceSummary[],
@@ -18,27 +19,27 @@ export function generateCSVContent(
 
   const metaRows: string[] = [];
   metaRows.push(`"SALES INVOICE REGISTER REPORT"`);
-  metaRows.push(`"Generated At:","${new Date().toLocaleString("en-IN")}"`);
+  metaRows.push(`"Generated At:",${formatCsvCell(new Date().toLocaleString("en-IN"))}`);
 
   if (filters) {
-    metaRows.push(`"Status Filter:","${filters.statusFilter}"`);
-    if (filters.searchQuery) metaRows.push(`"Search Query:","${filters.searchQuery.replace(/"/g, '""')}"`);
+    metaRows.push(`"Status Filter:",${formatCsvCell(filters.statusFilter)}`);
+    if (filters.searchQuery) metaRows.push(`"Search Query:",${formatCsvCell(filters.searchQuery)}`);
     if (filters.dateRange.preset !== "all") {
-      metaRows.push(`"Date Range:","${filters.dateRange.from} to ${filters.dateRange.to}"`);
+      metaRows.push(`"Date Range:",${formatCsvCell(`${filters.dateRange.from} to ${filters.dateRange.to}`)}`);
     }
   }
 
   metaRows.push(`""`); // Empty line separator
 
   const dataRows = invoices.map((inv) => [
-    `"${inv.invoice_number}"`,
-    `"${inv.invoice_date}"`,
-    `"${inv.customer_code}"`,
-    `"${inv.customer_name.replace(/"/g, '""')}"`,
-    `"${inv.total_taxable}"`,
-    `"${inv.total_tax}"`,
-    `"${inv.total_value}"`,
-    `"${inv.status}"`,
+    formatCsvCell(inv.invoice_number),
+    formatCsvCell(inv.invoice_date),
+    formatCsvCell(inv.customer_code),
+    formatCsvCell(inv.customer_name),
+    formatCsvCell(inv.total_taxable),
+    formatCsvCell(inv.total_tax),
+    formatCsvCell(inv.total_value),
+    formatCsvCell(inv.status),
   ]);
 
   // Total summary footer
@@ -47,19 +48,19 @@ export function generateCSVContent(
   const totalVal = invoices.reduce((acc, i) => acc + i.total_value, 0);
 
   const summaryRow = [
-    `"TOTAL (${invoices.length} Invoices)"`,
+    formatCsvCell(`TOTAL (${invoices.length} Invoices)`),
     `""`,
     `""`,
     `""`,
-    `"${totalTaxable}"`,
-    `"${totalTax}"`,
-    `"${totalVal}"`,
+    formatCsvCell(totalTaxable),
+    formatCsvCell(totalTax),
+    formatCsvCell(totalVal),
     `""`,
   ];
 
   const csvLines = [
     ...metaRows,
-    headers.join(","),
+    headers.map((h) => formatCsvCell(h)).join(","),
     ...dataRows.map((r) => r.join(",")),
     summaryRow.join(","),
   ];

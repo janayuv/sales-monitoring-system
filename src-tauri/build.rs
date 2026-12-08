@@ -19,7 +19,7 @@ fn main() {
     // Run powershell to get current date/time on Windows, or date on Unix
     let build_datetime = if cfg!(target_os = "windows") {
         Command::new("powershell")
-            .args(&["-Command", "Get-Date -Format 'yyyy-MM-dd HH:mm:ss'"])
+            .args(["-Command", "Get-Date -Format 'yyyy-MM-dd HH:mm:ss'"])
             .output()
             .ok()
             .and_then(|output| String::from_utf8(output.stdout).ok())
@@ -27,7 +27,7 @@ fn main() {
             .unwrap_or_else(|| "unknown".to_string())
     } else {
         Command::new("date")
-            .args(&["+%Y-%m-%d %H:%M:%S"])
+            .args(["+%Y-%m-%d %H:%M:%S"])
             .output()
             .ok()
             .and_then(|output| String::from_utf8(output.stdout).ok())
@@ -36,12 +36,12 @@ fn main() {
     };
 
     let parts: Vec<&str> = build_datetime.split(' ').collect();
-    let build_date = parts.get(0).copied().unwrap_or("unknown");
+    let build_date = parts.first().copied().unwrap_or("unknown");
     let build_time = parts.get(1).copied().unwrap_or("unknown");
 
     // Git hash
     let git_hash = Command::new("git")
-        .args(&["rev-parse", "HEAD"])
+        .args(["rev-parse", "HEAD"])
         .output()
         .ok()
         .and_then(|output| String::from_utf8(output.stdout).ok())
@@ -50,7 +50,7 @@ fn main() {
 
     // Git branch
     let git_branch = Command::new("git")
-        .args(&["rev-parse", "--abbrev-ref", "HEAD"])
+        .args(["rev-parse", "--abbrev-ref", "HEAD"])
         .output()
         .ok()
         .and_then(|output| String::from_utf8(output.stdout).ok())

@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { save } from "@tauri-apps/plugin-dialog";
 import { writeTextFile } from "@tauri-apps/plugin-fs";
 import {
@@ -28,7 +28,6 @@ import {
   Users,
   Info,
   RotateCcw,
-  LayoutGrid,
   Edit2,
   Printer,
   X,
@@ -73,23 +72,34 @@ import { RankingRow } from "./types/bindings/RankingRow";
 import { ExportResult } from "./types/bindings/ExportResult";
 
 import { useUpdaterScheduler } from "./hooks/useUpdater";
-import { UpdateCard } from "./components/updater/UpdateCard";
 import { UpdateDialog } from "./components/updater/UpdateDialog";
 import { AboutDialog } from "./components/updater/AboutDialog";
 import { ThemeToggle } from "./components/ThemeToggle";
-import DraggableCard, { CardLayoutConfig } from "./components/DraggableCard";
+import { useToast } from "./context/ToastContext";
+import { SettingsTab } from "./components/CompanySettings/SettingsTab";
+import { CreditNoteDetailsModal } from "./components/CustomerCreditNotes/CreditNoteDetailsModal";
+import {
+  DEMO_COMPANY_CODE,
+  DEMO_PASSPHRASE,
+  WAS_CONNECTED_STORAGE,
+  getInitialCompanyCode,
+  getInitialEncryptionKey,
+  persistActiveCompanyProfile,
+  purgeLegacyEncryptionKey,
+  shouldAutoConnectOnStartup,
+} from "./utils/profileSession";
+import { formatCsvCell } from "./utils/exportSanitizer";
+import { formatErrorMessage } from "./utils/errorUtils";
 
 // App component state
 // ... (omitting other states for readability in snippet, but they follow)
 
 import { DashboardMetrics } from "./types/bindings/DashboardMetrics";
-import { MaintenanceResult } from "./types/bindings/MaintenanceResult";
-import { BackupStatus } from "./types/bindings/BackupStatus";
 import DashboardKpis from "./components/DashboardKpis";
 import CustomerMasterTab from "./components/CustomerMaster/CustomerMasterTab";
-import CompanyProfileForm from "./components/CompanySettings/CompanyProfileForm";
 
 function App() {
+  const toast = useToast();
   // Update scheduler & states
   useUpdaterScheduler();
   const [isAboutOpen, setIsAboutOpen] = useState(false);
@@ -119,12 +129,10 @@ function App() {
   // Navigation & Core States
   const [activeTab, setActiveTab] = useState<"dashboard" | "import" | "registers" | "part_search" | "customer_matching" | "cust_debit_notes" | "revisions" | "notes" | "reports" | "gstr1_audit" | "einvoice_audit" | "professional_audit" | "settings">("dashboard");
 
-  const [companyCode, setCompanyCode] = useState<string>(() => {
-    return localStorage.getItem("active_company_code") || "DEMO";
-  });
-  const [encryptionKey, setEncryptionKey] = useState<string>(() => {
-    return localStorage.getItem("active_encryption_key") || "demo1234";
-  });
+  const [companyCode, setCompanyCode] = useState<string>(getInitialCompanyCode);
+  const [encryptionKey, setEncryptionKey] = useState<string>(() =>
+    getInitialEncryptionKey(getInitialCompanyCode()),
+  );
   const [isConnected, setIsConnected] = useState(false);
   const [isConnecting, setIsConnecting] = useState(true);
   const [activeFY] = useState("FY 2025-26");
@@ -154,7 +162,7 @@ function App() {
       setIsDetailOpen(false);
       setEditingInvoiceNumber(invNo);
     } catch (err: any) {
-      alert(`Cannot edit invoice: ${err.message || err}`);
+      toast.error(`Cannot edit invoice: ${err.message || err}`);
     }
   };
 
@@ -211,101 +219,17 @@ function App() {
   const [loadingReports, setLoadingReports] = useState(false);
   const [dashboardMetrics, setDashboardMetrics] = useState<DashboardMetrics | null>(null);
 
-  // Settings layout persistence & drag state
-  const SETTINGS_STORAGE_KEY = "ember-settings-layout";
-  const DEFAULT_SETTINGS_LAYOUT: CardLayoutConfig[] = [
-    { id: "company_profile", colSpan: 3 },
-    { id: "db_switcher", colSpan: 1 },
-    { id: "tally_code", colSpan: 1 },
-    { id: "db_maintenance", colSpan: 1 },
-    { id: "backup_manager", colSpan: 1 },
-    { id: "app_updater", colSpan: 1 },
-  ];
+  const didAttemptAutoConnectRef = useRef(false);
 
-  const [settingsLayout, setSettingsLayout] = useState<CardLayoutConfig[]>(() => {
-    try {
-      const saved = localStorage.getItem(SETTINGS_STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch (e) {
-      console.error(e);
-    }
-    return DEFAULT_SETTINGS_LAYOUT;
-  });
-
-  const [draggedSettingsId, setDraggedSettingsId] = useState<string | null>(null);
-
-  const saveSettingsLayout = (newLayout: CardLayoutConfig[]) => {
-    setSettingsLayout(newLayout);
-    try {
-      localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(newLayout));
-    } catch (e) {
-      console.error(e);
-    }
-  };
-
-  const resetSettingsLayout = () => {
-    saveSettingsLayout(DEFAULT_SETTINGS_LAYOUT);
-  };
-
-  const handleSettingsColSpanChange = (id: string, newSpan: 1 | 2 | 3) => {
-    const updated = settingsLayout.map((item) => (item.id === id ? { ...item, colSpan: newSpan } : item));
-    saveSettingsLayout(updated);
-  };
-
-  const handleMoveSettingsCard = (id: string, direction: "prev" | "next") => {
-    const idx = settingsLayout.findIndex((item) => item.id === id);
-    if (idx === -1) return;
-    const targetIdx = direction === "prev" ? idx - 1 : idx + 1;
-    if (targetIdx < 0 || targetIdx >= settingsLayout.length) return;
-
-    const newLayout = [...settingsLayout];
-    const [movedItem] = newLayout.splice(idx, 1);
-    newLayout.splice(targetIdx, 0, movedItem);
-    saveSettingsLayout(newLayout);
-  };
-
-  const handleSettingsDragStart = (id: string) => {
-    setDraggedSettingsId(id);
-  };
-
-  const handleSettingsDragEnd = () => {
-    setDraggedSettingsId(null);
-  };
-
-  const handleSettingsDrop = (targetId: string) => {
-    if (!draggedSettingsId || draggedSettingsId === targetId) {
-      setDraggedSettingsId(null);
-      return;
-    }
-    const draggedIdx = settingsLayout.findIndex((item) => item.id === draggedSettingsId);
-    const targetIdx = settingsLayout.findIndex((item) => item.id === targetId);
-
-    if (draggedIdx !== -1 && targetIdx !== -1) {
-      const newLayout = [...settingsLayout];
-      const [removed] = newLayout.splice(draggedIdx, 1);
-      newLayout.splice(targetIdx, 0, removed);
-      saveSettingsLayout(newLayout);
-    }
-    setDraggedSettingsId(null);
-  };
-
-  // Maintenance & Backup & App Settings States
-  const [maintenanceResult, setMaintenanceResult] = useState<MaintenanceResult | null>(null);
-  const [backupStatus, setBackupStatus] = useState<BackupStatus | null>(null);
-  const [isCheckingIntegrity, setIsCheckingIntegrity] = useState(false);
-  const [isVacuuming, setIsVacuuming] = useState(false);
-  const [isBackingUp, setIsBackingUp] = useState(false);
-  const [tallyRegisterCode, setTallyRegisterCode] = useState("TF");
-  const [isSavingRegisterCode, setIsSavingRegisterCode] = useState(false);
-
-  // Auto-connect to profile on startup / refresh unless user explicitly disconnected
+  // Auto-connect to DEMO profile on startup unless user explicitly disconnected;
+  // production profiles never store passphrases on disk and require per-session authentication.
   useEffect(() => {
-    const wasConnected = localStorage.getItem("was_connected");
-    if (wasConnected !== "false") {
-      handleConnect();
+    if (didAttemptAutoConnectRef.current) return;
+    didAttemptAutoConnectRef.current = true;
+    purgeLegacyEncryptionKey();
+    const wasConnected = localStorage.getItem(WAS_CONNECTED_STORAGE);
+    if (shouldAutoConnectOnStartup(companyCode, wasConnected)) {
+      handleConnect(DEMO_COMPANY_CODE, DEMO_PASSPHRASE);
     } else {
       setIsConnecting(false);
     }
@@ -330,50 +254,53 @@ function App() {
         loadMonthlySales();
       } else if (activeTab === "dashboard") {
         loadDashboardMetrics();
-      } else if (activeTab === "settings") {
-        loadBackupStatus();
-        loadTallyRegisterCode();
       }
     }
   }, [activeTab, isConnected]);
 
   const handleConnect = async (codeOverride?: string, keyOverride?: string) => {
-    const targetCode = codeOverride || companyCode;
-    const targetKey = keyOverride || encryptionKey;
+    const targetCode = (codeOverride ?? companyCode).trim();
+    const targetKey = keyOverride ?? encryptionKey;
+    if (!targetKey) {
+      setIsConnecting(false);
+      setActiveTab("settings");
+      toast.info("Please enter the SQLCipher Encryption Password for this company profile.");
+      return;
+    }
     setIsConnecting(true);
     try {
       await ApiService.switchCompanyProfile(targetCode, targetKey);
       setCompanyCode(targetCode);
       setEncryptionKey(targetKey);
       setIsConnected(true);
-      localStorage.setItem("active_company_code", targetCode);
-      localStorage.setItem("active_encryption_key", targetKey);
-      localStorage.setItem("was_connected", "true");
+      persistActiveCompanyProfile(targetCode);
+      window.dispatchEvent(new CustomEvent("db-profile-connected"));
 
-      loadTallyRegisterCode();
-      
       const list = await ApiService.getImportTemplates();
       setTemplates(list);
     } catch (err: any) {
-      console.error(err);
+      const formatted = formatErrorMessage(err);
+      console.error("Profile connection failed:", formatted);
       setIsConnected(false);
-      if (codeOverride || keyOverride) {
-        alert(`Connection failed: ${err.message || err}`);
-      }
+      toast.error(`Connection failed: ${formatted}`);
     } finally {
       setIsConnecting(false);
     }
   };
 
   const handleConnectDemo = async () => {
-    await handleConnect("DEMO", "demo1234");
+    await handleConnect(DEMO_COMPANY_CODE, DEMO_PASSPHRASE);
   };
 
   const handleDisconnect = async () => {
     try {
       await ApiService.closeActiveProfile();
       setIsConnected(false);
-      localStorage.setItem("was_connected", "false");
+      localStorage.setItem(WAS_CONNECTED_STORAGE, "false");
+      purgeLegacyEncryptionKey();
+      if (companyCode !== DEMO_COMPANY_CODE) {
+        setEncryptionKey("");
+      }
       setTemplates([]);
       setInvoices([]);
       setRevisions([]);
@@ -481,7 +408,7 @@ function App() {
 
   const handleExport = async () => {
     if (!reportDateFrom || !reportDateTo) {
-      alert("Please select a date range for export");
+      toast.error("Please select a date range for export");
       return;
     }
     
@@ -519,99 +446,10 @@ function App() {
           setActiveTab("customer_matching");
         }
       } else {
-        alert(`Export failed: ${msg}`);
+        toast.error(`Export failed: ${msg}`);
       }
     } finally {
       setIsExporting(false);
-    }
-  };
-
-  // Phase 6: Maintenance & Backup Handlers
-  const loadBackupStatus = async () => {
-    try {
-      const status = await ApiService.getBackupStatus(companyCode);
-      setBackupStatus(status);
-    } catch (err) {
-      console.error(err);
-    }
-  };
-
-  const handleCheckIntegrity = async () => {
-    setIsCheckingIntegrity(true);
-    setMaintenanceResult(null);
-    try {
-      const res = await ApiService.checkDbIntegrity();
-      setMaintenanceResult(res);
-    } catch (err: any) {
-      setMaintenanceResult({
-        routine: "PRAGMA integrity_check",
-        status: "FAILED",
-        details: err.message || String(err),
-        duration_ms: 0n as any,
-      });
-    } finally {
-      setIsCheckingIntegrity(false);
-    }
-  };
-
-  const handleVacuumDb = async () => {
-    setIsVacuuming(true);
-    setMaintenanceResult(null);
-    try {
-      const res = await ApiService.vacuumDatabase();
-      setMaintenanceResult(res);
-    } catch (err: any) {
-      setMaintenanceResult({
-        routine: "VACUUM & ANALYZE",
-        status: "FAILED",
-        details: err.message || String(err),
-        duration_ms: 0n as any,
-      });
-    } finally {
-      setIsVacuuming(false);
-    }
-  };
-
-  const handleCreateBackup = async () => {
-    const savePath = await save({
-      defaultPath: `${companyCode}_backup_${new Date().toISOString().slice(0, 10)}.bak`,
-      filters: [{ name: "Backup Files", extensions: ["bak", "db", "sql"] }],
-    });
-
-    if (!savePath) return;
-
-    setIsBackingUp(true);
-    try {
-      await ApiService.createDbBackup(companyCode, activeFY, savePath);
-      alert("Database backup completed successfully!");
-      loadBackupStatus();
-    } catch (err: any) {
-      alert(`Backup failed: ${err.message || err}`);
-    } finally {
-      setIsBackingUp(false);
-    }
-  };
-
-  const loadTallyRegisterCode = async () => {
-    try {
-      const val = await ApiService.getAppSetting("tally_register_code", "TF");
-      setTallyRegisterCode(val);
-    } catch (err) {
-      console.error("Failed to load tally register code:", err);
-    }
-  };
-
-  const handleSaveTallyRegisterCode = async () => {
-    setIsSavingRegisterCode(true);
-    try {
-      const codeToSave = tallyRegisterCode.trim().toUpperCase() || "TF";
-      await ApiService.setAppSetting("tally_register_code", codeToSave);
-      setTallyRegisterCode(codeToSave);
-      alert(`Tally Register Code saved as "${codeToSave}"!\nThis will be written in the "Re Type" column on every generated Tally row.`);
-    } catch (err: any) {
-      alert(`Failed to save register code: ${err.message || err}`);
-    } finally {
-      setIsSavingRegisterCode(false);
     }
   };
 
@@ -619,7 +457,7 @@ function App() {
   const handleCreateRevision = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!revSupplierId || !revPartCode || !revOldPrice || !revNewPrice || !revEffectiveDate) {
-      alert("Please fill all required price revision fields");
+      toast.error("Please fill all required price revision fields");
       return;
     }
     try {
@@ -642,7 +480,7 @@ function App() {
 
       loadRevisions();
     } catch (err: any) {
-      alert(`Error creating price revision: ${err.message || err}`);
+      toast.error(`Error creating price revision: ${err.message || err}`);
     }
   };
 
@@ -654,7 +492,7 @@ function App() {
       const items = await ApiService.previewRevisionRecovery(Number(rev.id));
       setRecoveryPreview(items);
     } catch (err: any) {
-      alert(`Error loading recovery items: ${err.message || err}`);
+      toast.error(`Error loading recovery items: ${err.message || err}`);
     } finally {
       setLoadingRecoveryPreview(false);
     }
@@ -668,24 +506,24 @@ function App() {
         debitNoteNoInput,
         debitNoteRemarksInput
       );
-      alert(`Debit Note ${debitNoteNoInput} generated successfully!`);
+      toast.success(`Debit Note ${debitNoteNoInput} generated successfully!`);
       setSelectedRevision(null);
       setRecoveryPreview([]);
       setDebitNoteNoInput("");
       setDebitNoteRemarksInput("");
       loadRevisions();
     } catch (err: any) {
-      alert(`Debit Note Generation Error: ${err.message || err}`);
+      toast.error(`Debit Note Generation Error: ${err.message || err}`);
     }
   };
 
   const handleApproveDebitNote = async (no: string) => {
     try {
       await ApiService.approveDebitNote(no, "System User");
-      alert(`Debit Note ${no} Approved & Locked!`);
+      toast.success(`Debit Note ${no} Approved & Locked!`);
       loadNotes();
     } catch (err: any) {
-      alert(`Error approving note: ${err.message || err}`);
+      toast.error(`Error approving note: ${err.message || err}`);
     }
   };
 
@@ -697,11 +535,11 @@ function App() {
         selectedInvoice.invoice_number,
         "Auto-generated Credit Note for cancelled invoice matcher"
       );
-      alert(`Credit Note ${cnNo} generated!`);
+      toast.success(`Credit Note ${cnNo} generated!`);
       loadNotes();
       loadInvoices();
     } catch (err: any) {
-      alert(`Error generating credit note: ${err.message || err}`);
+      toast.error(`Error generating credit note: ${err.message || err}`);
     }
   };
 
@@ -714,7 +552,7 @@ function App() {
         setShowViewCreditNoteModal(true);
       }
     } catch (e: any) {
-      alert(e.message || "Failed to load credit note details");
+      toast.error(e.message || "Failed to load credit note details");
     }
   };
 
@@ -732,7 +570,7 @@ function App() {
         setShowPrintCreditNoteModal(true);
       }
     } catch (e: any) {
-      alert(e.message || "Failed to load print preview");
+      toast.error(e.message || "Failed to load print preview");
     }
   };
 
@@ -747,7 +585,7 @@ function App() {
         await ApiService.restoreCreditNoteRecord(cnNo, "System User");
         await loadNotes();
       } catch (e: any) {
-        alert(e.message || "Failed to restore Credit Note");
+        toast.error(e.message || "Failed to restore Credit Note");
       }
     }
   };
@@ -757,7 +595,7 @@ function App() {
       await ApiService.submitCreditNoteForReview(cnNo, "System User");
       await loadNotes();
     } catch (e: any) {
-      alert(e.message || "Failed to submit for review");
+      toast.error(e.message || "Failed to submit for review");
     }
   };
 
@@ -766,7 +604,7 @@ function App() {
       await ApiService.approveCreditNoteRecord(cnNo, "System User");
       await loadNotes();
     } catch (e: any) {
-      alert(e.message || "Failed to approve credit note");
+      toast.error(e.message || "Failed to approve credit note");
     }
   };
 
@@ -775,7 +613,7 @@ function App() {
       await ApiService.rejectCreditNoteToDraft(cnNo, "System User");
       await loadNotes();
     } catch (e: any) {
-      alert(e.message || "Failed to return to draft");
+      toast.error(e.message || "Failed to return to draft");
     }
   };
 
@@ -784,13 +622,13 @@ function App() {
       await ApiService.exportCreditNoteRecord(cnNo, "System User");
       await loadNotes();
     } catch (e: any) {
-      alert(e.message || "Failed to export credit note");
+      toast.error(e.message || "Failed to export credit note");
     }
   };
 
   const handleExportCreditNotes = async () => {
     if (creditNotes.length === 0) {
-      alert("No credit notes available to export.");
+      toast.info("No credit notes available to export.");
       return;
     }
     try {
@@ -802,19 +640,19 @@ function App() {
 
       let csv = "Credit Note No,Invoice Reference,Date,Taxable Amount (INR),Total Refund (INR),Status\n";
       creditNotes.forEach((cn) => {
-        csv += `"${cn.credit_note_number}","${cn.invoice_number}","${cn.credit_note_date}",${cn.total_taxable},${cn.total_value},"${cn.status}"\n`;
+        csv += `${formatCsvCell(cn.credit_note_number)},${formatCsvCell(cn.invoice_number)},${formatCsvCell(cn.credit_note_date)},${cn.total_taxable},${cn.total_value},${formatCsvCell(cn.status)}\n`;
       });
 
       await writeTextFile(selectedPath, csv);
-      alert(`Credit Notes Register successfully exported to:\n${selectedPath}`);
+      toast.success(`Credit Notes Register exported to:\n${selectedPath}`);
     } catch (err: any) {
-      alert(`Failed to export credit notes: ${err.message || err}`);
+      toast.error(`Failed to export credit notes: ${err.message || err}`);
     }
   };
 
   const handleExportDebitNotes = async () => {
     if (debitNotes.length === 0) {
-      alert("No debit notes available to export.");
+      toast.info("No debit notes available to export.");
       return;
     }
     try {
@@ -826,13 +664,13 @@ function App() {
 
       let csv = "Debit Note No,Supplier Reference,Date,Taxable Amount (INR),Total Recoverable (INR),Status\n";
       debitNotes.forEach((dn) => {
-        csv += `"${dn.debit_note_number}","Supplier #${dn.supplier_id}","${dn.debit_note_date}",${dn.total_taxable},${dn.total_value},"${dn.status}"\n`;
+        csv += `${formatCsvCell(dn.debit_note_number)},${formatCsvCell(`Supplier #${dn.supplier_id}`)},${formatCsvCell(dn.debit_note_date)},${dn.total_taxable},${dn.total_value},${formatCsvCell(dn.status)}\n`;
       });
 
       await writeTextFile(selectedPath, csv);
-      alert(`Debit Notes Register successfully exported to:\n${selectedPath}`);
+      toast.success(`Debit Notes Register exported to:\n${selectedPath}`);
     } catch (err: any) {
-      alert(`Failed to export debit notes: ${err.message || err}`);
+      toast.error(`Failed to export debit notes: ${err.message || err}`);
     }
   };
 
@@ -848,7 +686,7 @@ function App() {
       const logs = await ApiService.getRecordAuditLogs("invoices", invoiceNumber);
       setSelectedInvoiceAuditLogs(logs);
     } catch (err: any) {
-      alert(`Error loading details: ${err.message || err}`);
+      toast.error(`Error loading details: ${err.message || err}`);
       setIsDetailOpen(false);
     } finally {
       setLoadingDetails(false);
@@ -862,7 +700,7 @@ function App() {
       await handleOpenDetails(selectedInvoice.invoice_number);
       await loadInvoices();
     } catch (err: any) {
-      alert(`Error: ${err.message || err}`);
+      toast.error(`Error: ${err.message || err}`);
     }
   };
 
@@ -875,7 +713,7 @@ function App() {
       setSelectedInvoice(null);
       await loadInvoices();
     } catch (err: any) {
-      alert(`Error deleting record: ${err.message || err}`);
+      toast.error(`Error deleting record: ${err.message || err}`);
     }
   };
 
@@ -1059,7 +897,7 @@ function App() {
         {/* Dynamic Panels */}
         <div className="flex-1 p-8">
           {activeTab === "cust_debit_notes" && (
-            <CustomerDebitNotesTab onNotify={(msg) => alert(msg)} />
+            <CustomerDebitNotesTab onNotify={(msg) => toast.info(msg)} />
           )}
 
 
@@ -2008,330 +1846,17 @@ function App() {
           )}
 
           {activeTab === "settings" && (
-            <div className="space-y-4 w-full">
-              {/* Settings Customization Header Bar */}
-              <div className="flex items-center justify-between text-xs px-1">
-                <div className="flex items-center gap-2 text-[var(--ember-text-secondary)]">
-                  <LayoutGrid className="w-4 h-4 text-[var(--ember-primary)]" />
-                  <span className="font-semibold text-[var(--ember-text-primary)]">Customizable Settings Grid</span>
-                  <span className="text-[10px] text-[var(--ember-text-muted)] italic">
-                    (Drag handle to reorder cards • Click 1x/2x/Full to resize)
-                  </span>
-                </div>
-
-                <button
-                  onClick={resetSettingsLayout}
-                  className="ember-btn-secondary px-3 py-1.5 text-xs flex items-center gap-1.5 cursor-pointer"
-                  title="Restore default settings arrangement"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" /> Reset Settings Layout
-                </button>
-              </div>
-
-              {/* Dynamic Settings Grid */}
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                {settingsLayout.map((item) => {
-                  const idx = settingsLayout.findIndex((l) => l.id === item.id);
-                  const canMovePrev = idx > 0;
-                  const canMoveNext = idx < settingsLayout.length - 1;
-
-                  switch (item.id) {
-                    case "company_profile":
-                      return (
-                        <DraggableCard
-                          key={item.id}
-                          id={item.id}
-                          title="Company Profile Master"
-                          colSpan={item.colSpan}
-                          onColSpanChange={handleSettingsColSpanChange}
-                          onDragStart={handleSettingsDragStart}
-                          onDragOver={(_e, _id) => {}}
-                          onDrop={handleSettingsDrop}
-                          onDragEnd={handleSettingsDragEnd}
-                          onMove={handleMoveSettingsCard}
-                          canMovePrev={canMovePrev}
-                          canMoveNext={canMoveNext}
-                          positionIndex={idx}
-                          totalCards={settingsLayout.length}
-                          isDragging={draggedSettingsId === item.id}
-                        >
-                          <CompanyProfileForm />
-                        </DraggableCard>
-                      );
-
-                    case "db_switcher":
-                      return (
-                        <DraggableCard
-                          key={item.id}
-                          id={item.id}
-                          title="Database Connection Switcher"
-                          colSpan={item.colSpan}
-                          onColSpanChange={handleSettingsColSpanChange}
-                          onDragStart={handleSettingsDragStart}
-                          onDragOver={(_e, _id) => {}}
-                          onDrop={handleSettingsDrop}
-                          onDragEnd={handleSettingsDragEnd}
-                          onMove={handleMoveSettingsCard}
-                          canMovePrev={canMovePrev}
-                          canMoveNext={canMoveNext}
-                          positionIndex={idx}
-                          totalCards={settingsLayout.length}
-                          isDragging={draggedSettingsId === item.id}
-                        >
-                          <div className="space-y-4 flex flex-col justify-between flex-1">
-                            <div>
-                              <p className="text-xs text-[var(--ember-text-muted)] mb-4">
-                                Authenticate and switch encrypted SQLite connection profiles.
-                              </p>
-                              <div className="space-y-3">
-                                <div>
-                                  <label className="block text-xs font-semibold text-[var(--ember-text-secondary)] mb-1">
-                                    Company Code Profile
-                                  </label>
-                                  <input
-                                    type="text"
-                                    value={companyCode}
-                                    onChange={(e) => setCompanyCode(e.target.value.trim().toUpperCase())}
-                                    disabled={isConnected}
-                                    className="w-full ember-input p-2.5 text-xs font-mono disabled:opacity-50"
-                                  />
-                                </div>
-                                <div>
-                                  <label className="block text-xs font-semibold text-[var(--ember-text-secondary)] mb-1">
-                                    SQLCipher Encryption Password
-                                  </label>
-                                  <input
-                                    type="password"
-                                    value={encryptionKey}
-                                    onChange={(e) => setEncryptionKey(e.target.value)}
-                                    disabled={isConnected}
-                                    className="w-full ember-input p-2.5 text-xs font-mono disabled:opacity-50"
-                                  />
-                                </div>
-                              </div>
-                            </div>
-                            <div className="pt-4 border-t border-[var(--ember-border)] space-y-2">
-                              {!isConnected && (
-                                <button
-                                  type="button"
-                                  onClick={handleConnectDemo}
-                                  className="w-full bg-emerald-700/20 hover:bg-emerald-700/40 text-emerald-300 border border-emerald-600/40 font-semibold text-xs py-2 px-3 rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
-                                >
-                                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                                  Quick Login to DEMO Account
-                                </button>
-                              )}
-                              {isConnected ? (
-                                <button
-                                  onClick={handleDisconnect}
-                                  className="bg-rose-600 hover:bg-rose-500 text-white font-semibold text-xs px-5 py-2.5 rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer w-full"
-                                >
-                                  Disconnect Profile Connection
-                                </button>
-                              ) : (
-                                <button
-                                  onClick={() => handleConnect()}
-                                  className="ember-btn-primary px-5 py-2.5 text-xs cursor-pointer w-full justify-center"
-                                >
-                                  Connect & Authenticate Profile
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        </DraggableCard>
-                      );
-
-                    case "tally_code":
-                      return (
-                        <DraggableCard
-                          key={item.id}
-                          id={item.id}
-                          title="Tally Register Code Setting"
-                          colSpan={item.colSpan}
-                          onColSpanChange={handleSettingsColSpanChange}
-                          onDragStart={handleSettingsDragStart}
-                          onDragOver={(_e, _id) => {}}
-                          onDrop={handleSettingsDrop}
-                          onDragEnd={handleSettingsDragEnd}
-                          onMove={handleMoveSettingsCard}
-                          canMovePrev={canMovePrev}
-                          canMoveNext={canMoveNext}
-                          positionIndex={idx}
-                          totalCards={settingsLayout.length}
-                          isDragging={draggedSettingsId === item.id}
-                        >
-                          <div className="space-y-4 flex flex-col justify-between flex-1">
-                            <div>
-                              <h5 className="text-xs font-bold font-mono text-[var(--ember-primary)]">tally_register_code</h5>
-                              <p className="text-xs text-[var(--ember-text-muted)] mt-1">
-                                Register code (RE) written on every generated Tally export row — unconfirmed upstream constant.
-                              </p>
-                            </div>
-                            <div className="flex items-center gap-3 pt-2">
-                              <input
-                                type="text"
-                                value={tallyRegisterCode}
-                                onChange={(e) => setTallyRegisterCode(e.target.value.toUpperCase())}
-                                placeholder="TF"
-                                className="w-36 ember-input p-2.5 text-sm font-mono font-bold"
-                              />
-                              <button
-                                onClick={handleSaveTallyRegisterCode}
-                                disabled={isSavingRegisterCode}
-                                className="ember-btn-secondary px-5 py-2.5 text-xs cursor-pointer flex-1 justify-center"
-                              >
-                                {isSavingRegisterCode ? "Saving..." : "Save"}
-                              </button>
-                            </div>
-                          </div>
-                        </DraggableCard>
-                      );
-
-                    case "db_maintenance":
-                      return (
-                        <DraggableCard
-                          key={item.id}
-                          id={item.id}
-                          title="Database File Maintenance"
-                          colSpan={item.colSpan}
-                          onColSpanChange={handleSettingsColSpanChange}
-                          onDragStart={handleSettingsDragStart}
-                          onDragOver={(_e, _id) => {}}
-                          onDrop={handleSettingsDrop}
-                          onDragEnd={handleSettingsDragEnd}
-                          onMove={handleMoveSettingsCard}
-                          canMovePrev={canMovePrev}
-                          canMoveNext={canMoveNext}
-                          positionIndex={idx}
-                          totalCards={settingsLayout.length}
-                          isDragging={draggedSettingsId === item.id}
-                        >
-                          <div className="space-y-4 flex flex-col justify-between flex-1">
-                            <p className="text-xs text-[var(--ember-text-muted)]">
-                              SQLite integrity verification and VACUUM defragmentation.
-                            </p>
-                            <div className="space-y-3">
-                              <div className="bg-[var(--ember-surface-raised)] p-3 rounded-xl border border-[var(--ember-border)] space-y-2">
-                                <h5 className="text-xs font-bold text-[var(--ember-text-primary)] flex items-center gap-1.5">
-                                  <CheckCircle className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> Integrity Check
-                                </h5>
-                                <button
-                                  onClick={handleCheckIntegrity}
-                                  disabled={isCheckingIntegrity}
-                                  className="w-full ember-btn-secondary py-1.5 text-xs cursor-pointer flex items-center justify-center gap-2"
-                                >
-                                  {isCheckingIntegrity ? "Verifying..." : "Run PRAGMA Integrity Check"}
-                                </button>
-                              </div>
-                              <div className="bg-[var(--ember-surface-raised)] p-3 rounded-xl border border-[var(--ember-border)] space-y-2">
-                                <h5 className="text-xs font-bold text-[var(--ember-text-primary)] flex items-center gap-1.5">
-                                  <RefreshCw className="w-3.5 h-3.5 text-[var(--ember-primary)]" /> Storage Defrag
-                                </h5>
-                                <button
-                                  onClick={handleVacuumDb}
-                                  disabled={isVacuuming}
-                                  className="w-full ember-btn-primary py-1.5 text-xs cursor-pointer flex items-center justify-center gap-2"
-                                >
-                                  {isVacuuming ? "Optimizing..." : "Execute VACUUM & ANALYZE"}
-                                </button>
-                              </div>
-                            </div>
-                            {maintenanceResult && (
-                              <div className={`p-3 rounded-xl border text-[11px] ${
-                                maintenanceResult.status === "HEALTHY" || maintenanceResult.status === "OPTIMIZED"
-                                  ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-800 dark:text-emerald-200"
-                                  : "bg-rose-500/10 border-rose-500/30 text-rose-800 dark:text-rose-200"
-                              }`}>
-                                <div className="font-bold">{maintenanceResult.routine} [{maintenanceResult.status}]</div>
-                                <p className="mt-0.5">{maintenanceResult.details}</p>
-                              </div>
-                            )}
-                          </div>
-                        </DraggableCard>
-                      );
-
-                    case "backup_manager":
-                      return (
-                        <DraggableCard
-                          key={item.id}
-                          id={item.id}
-                          title="Backup & Recovery Manager"
-                          colSpan={item.colSpan}
-                          onColSpanChange={handleSettingsColSpanChange}
-                          onDragStart={handleSettingsDragStart}
-                          onDragOver={(_e, _id) => {}}
-                          onDrop={handleSettingsDrop}
-                          onDragEnd={handleSettingsDragEnd}
-                          onMove={handleMoveSettingsCard}
-                          canMovePrev={canMovePrev}
-                          canMoveNext={canMoveNext}
-                          positionIndex={idx}
-                          totalCards={settingsLayout.length}
-                          isDragging={draggedSettingsId === item.id}
-                        >
-                          <div className="space-y-4 flex flex-col justify-between flex-1">
-                            <p className="text-xs text-[var(--ember-text-muted)]">
-                              Export encrypted database backups for disaster recovery.
-                            </p>
-
-                            {backupStatus && backupStatus.is_backup_due && (
-                              <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl p-3 flex gap-2 text-amber-800 dark:text-amber-200 text-xs">
-                                <AlertTriangle className="w-4 h-4 flex-shrink-0 text-amber-600 dark:text-amber-400 mt-0.5" />
-                                <div>
-                                  <h5 className="font-bold">Backup Recommended</h5>
-                                  <p className="text-[11px] mt-0.5">
-                                    {backupStatus.days_since_backup} days since last recorded backup.
-                                  </p>
-                                </div>
-                              </div>
-                            )}
-
-                            <div className="bg-[var(--ember-surface-raised)] p-3 rounded-xl border border-[var(--ember-border)] space-y-2">
-                              <div className="text-[11px] text-[var(--ember-text-muted)] font-mono">
-                                <p>Profile: {companyCode}</p>
-                                <p>Last: {backupStatus?.last_backup_at ? new Date(backupStatus.last_backup_at).toLocaleDateString() : "Never"}</p>
-                              </div>
-                              <button
-                                onClick={handleCreateBackup}
-                                disabled={isBackingUp}
-                                className="ember-btn-primary px-4 py-2 text-xs flex items-center justify-center gap-2 cursor-pointer w-full"
-                              >
-                                {isBackingUp ? "Compiling Backup..." : "Create Instant Backup"}
-                              </button>
-                            </div>
-                          </div>
-                        </DraggableCard>
-                      );
-
-                    case "app_updater":
-                      return (
-                        <DraggableCard
-                          key={item.id}
-                          id={item.id}
-                          title="Application Updater"
-                          colSpan={item.colSpan}
-                          onColSpanChange={handleSettingsColSpanChange}
-                          onDragStart={handleSettingsDragStart}
-                          onDragOver={(_e, _id) => {}}
-                          onDrop={handleSettingsDrop}
-                          onDragEnd={handleSettingsDragEnd}
-                          onMove={handleMoveSettingsCard}
-                          canMovePrev={canMovePrev}
-                          canMoveNext={canMoveNext}
-                          positionIndex={idx}
-                          totalCards={settingsLayout.length}
-                          isDragging={draggedSettingsId === item.id}
-                        >
-                          <UpdateCard />
-                        </DraggableCard>
-                      );
-
-                    default:
-                      return null;
-                  }
-                })}
-              </div>
-            </div>
+            <SettingsTab
+              companyCode={companyCode}
+              onCompanyCodeChange={setCompanyCode}
+              encryptionKey={encryptionKey}
+              onEncryptionKeyChange={setEncryptionKey}
+              isConnected={isConnected}
+              activeFY={activeFY}
+              onConnect={() => handleConnect()}
+              onConnectDemo={handleConnectDemo}
+              onDisconnect={handleDisconnect}
+            />
           )}
         </div>
 
@@ -2718,183 +2243,13 @@ function App() {
       <AboutDialog isOpen={isAboutOpen} onClose={() => setIsAboutOpen(false)} />
 
       {/* Credit Note Lifecycle Modals & Print Overlays */}
-      {showViewCreditNoteModal && currentCreditNoteDetails && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-md overflow-y-auto p-4 sm:p-6 flex justify-center items-start pt-6 sm:pt-10 print:hidden">
-          <div className="ember-card bg-[var(--ember-surface)] border border-[var(--ember-border)] text-[var(--ember-text-primary)] w-full max-w-4xl rounded-2xl shadow-2xl overflow-hidden flex flex-col my-auto">
-            {/* Modal Header */}
-            <div className="px-6 py-4 border-b border-[var(--ember-border)] flex justify-between items-center bg-[var(--ember-surface-raised)]">
-              <div className="flex items-center gap-3">
-                <div className="p-2.5 bg-[var(--ember-primary-light)] text-[var(--ember-primary)] rounded-xl">
-                  <FileText className="w-5 h-5" />
-                </div>
-                <div>
-                  <h2 className="text-lg font-bold font-serif text-[var(--ember-text-primary)] tracking-wide flex items-center gap-2">
-                    Credit Note Details: <span className="font-mono text-[var(--ember-primary)]">{selectedCreditNoteNo}</span>
-                  </h2>
-                  <p className="text-xs text-[var(--ember-text-muted)] font-sans mt-0.5">Audit Trail, Items & Tax Breakdown</p>
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => handlePrintCreditNote(selectedCreditNoteNo!)}
-                  className="px-3.5 py-1.5 bg-[var(--ember-primary)] hover:bg-[var(--ember-primary-hover)] text-white text-xs font-bold rounded-lg shadow-sm cursor-pointer inline-flex items-center gap-1.5 transition-all"
-                >
-                  <Printer className="w-3.5 h-3.5" /> View Voucher
-                </button>
-                <button
-                  onClick={() => setShowViewCreditNoteModal(false)}
-                  className="p-1.5 text-[var(--ember-text-muted)] hover:text-[var(--ember-text-primary)] hover:bg-[var(--ember-surface-raised)] rounded-lg transition-colors cursor-pointer"
-                  title="Close modal"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-            </div>
-            
-            {/* Modal Content */}
-            <div className="p-6 space-y-6 flex-1 overflow-y-auto max-h-[75vh]">
-              {/* Metadata Cards */}
-              <div className="grid grid-cols-3 gap-4 text-xs font-sans">
-                <div className="bg-[var(--ember-bg)] border border-[var(--ember-border)] rounded-xl p-4 space-y-1.5 shadow-xs">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--ember-primary)] block mb-1">Document Info</span>
-                  <div><span className="font-semibold text-[var(--ember-text-secondary)]">Invoice:</span> <span className="font-mono font-bold text-[var(--ember-text-primary)]">{currentCreditNoteDetails.header.invoice_number}</span></div>
-                  <div><span className="font-semibold text-[var(--ember-text-secondary)]">Date:</span> <span className="font-mono text-[var(--ember-text-primary)]">{currentCreditNoteDetails.header.credit_note_date}</span></div>
-                  <div><span className="font-semibold text-[var(--ember-text-secondary)]">Revision:</span> <span className="font-mono text-[var(--ember-text-primary)]">#{currentCreditNoteDetails.header.revision_no}</span></div>
-                  <div><span className="font-semibold text-[var(--ember-text-secondary)]">Created:</span> <span className="text-[var(--ember-text-muted)]">{currentCreditNoteDetails.header.created_at}</span></div>
-                </div>
-                
-                <div className="bg-[var(--ember-bg)] border border-[var(--ember-border)] rounded-xl p-4 space-y-1.5 shadow-xs">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--ember-primary)] block mb-1">Workflow / Prints</span>
-                  <div className="flex items-center gap-1.5">
-                    <span className="font-semibold text-[var(--ember-text-secondary)]">Status:</span> 
-                    <span className={`font-bold uppercase px-2 py-0.5 rounded text-[10px] ${
-                      currentCreditNoteDetails.header.status === "Approved" ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30" : "bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30"
-                    }`}>
-                      {currentCreditNoteDetails.header.status}
-                    </span>
-                  </div>
-                  <div><span className="font-semibold text-[var(--ember-text-secondary)]">Print Count:</span> <span className="font-mono font-bold text-[var(--ember-text-primary)]">{currentCreditNoteDetails.header.print_count}</span></div>
-                  {currentCreditNoteDetails.header.approved_by && (
-                    <div><span className="font-semibold text-[var(--ember-text-secondary)]">Approved By:</span> <span className="text-[var(--ember-text-primary)]">{currentCreditNoteDetails.header.approved_by}</span></div>
-                  )}
-                  {currentCreditNoteDetails.header.approved_at && (
-                    <div><span className="font-semibold text-[var(--ember-text-secondary)]">Approved At:</span> <span className="text-[var(--ember-text-muted)]">{currentCreditNoteDetails.header.approved_at}</span></div>
-                  )}
-                </div>
-                
-                <div className="bg-[var(--ember-bg)] border border-[var(--ember-border)] rounded-xl p-4 space-y-1.5 shadow-xs">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--ember-primary)] block mb-1">Customer Snapshot</span>
-                  <div className="font-bold text-[var(--ember-text-primary)] truncate">{currentCreditNoteDetails.header.frozen_customer_name}</div>
-                  <div className="truncate text-[var(--ember-text-secondary)]"><span className="font-semibold">GSTIN:</span> {currentCreditNoteDetails.header.frozen_customer_gstin || "N/A"}</div>
-                  <div className="truncate text-[var(--ember-text-secondary)]"><span className="font-semibold">PAN:</span> {currentCreditNoteDetails.header.frozen_customer_pan || "N/A"}</div>
-                </div>
-              </div>
-
-              {/* Reasons & Remarks */}
-              <div className="grid grid-cols-2 gap-4 text-xs bg-[var(--ember-bg)] border border-[var(--ember-border)] p-4 rounded-xl shadow-xs font-sans">
-                <div>
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--ember-text-secondary)] block mb-1">Reason for Issuance</span>
-                  <p className="italic text-[var(--ember-text-primary)] font-serif">{currentCreditNoteDetails.header.reason || "No reason specified"}</p>
-                </div>
-                <div>
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--ember-text-secondary)] block mb-1">Internal Remarks</span>
-                  <p className="text-[var(--ember-text-secondary)]">{currentCreditNoteDetails.header.remarks || "No remarks"}</p>
-                </div>
-              </div>
-
-              {/* Line Items Table */}
-              <div className="space-y-2">
-                <span className="text-xs font-bold uppercase tracking-wider text-[var(--ember-text-secondary)] block">Line Items</span>
-                <div className="border border-[var(--ember-border)] rounded-xl overflow-hidden bg-[var(--ember-bg)] shadow-xs">
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="bg-[var(--ember-surface-raised)] text-[var(--ember-text-secondary)] font-bold border-b border-[var(--ember-border)] uppercase tracking-wider text-[11px]">
-                        <th className="p-3">Part Code</th>
-                        <th className="p-3 text-right">Credited Qty</th>
-                        <th className="p-3 text-right">Unit Rate (₹)</th>
-                        <th className="p-3 text-right">Taxable Value (₹)</th>
-                        <th className="p-3 text-right">GST Rate</th>
-                        <th className="p-3 text-right">CGST / SGST / IGST</th>
-                        <th className="p-3 text-right">Total (₹)</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[var(--ember-border-subtle)] text-[var(--ember-text-secondary)] font-sans">
-                      {currentCreditNoteDetails.items.map((line, idx) => (
-                        <tr key={idx} className="hover:bg-[var(--ember-surface-raised)]/40 transition-colors">
-                          <td className="p-3 font-mono font-bold text-[var(--ember-primary)]">{line.part_code}</td>
-                          <td className="p-3 text-right font-mono font-bold text-[var(--ember-text-primary)]">{line.quantity}</td>
-                          <td className="p-3 text-right font-mono">₹{line.rate_pre_unit.toFixed(2)}</td>
-                          <td className="p-3 text-right font-mono">₹{line.assessable_value.toFixed(2)}</td>
-                          <td className="p-3 text-right font-mono">{(line.cgst_rate + line.sgst_rate + line.igst_rate).toFixed(1)}%</td>
-                          <td className="p-3 text-right font-mono text-[10px] text-[var(--ember-text-muted)]">
-                            ₹{line.cgst_amount.toFixed(2)} / ₹{line.sgst_amount.toFixed(2)} / ₹{line.igst_amount.toFixed(2)}
-                          </td>
-                          <td className="p-3 text-right font-mono font-bold text-emerald-600 dark:text-emerald-400">₹{line.total_value.toFixed(2)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {/* Tax Summary Totals */}
-              <div className="flex justify-end font-sans">
-                <div className="w-80 bg-[var(--ember-bg)] border border-[var(--ember-border)] rounded-xl p-4 space-y-2 text-xs shadow-xs">
-                  <div className="flex justify-between text-[var(--ember-text-secondary)]"><span>Subtotal (Taxable):</span> <span className="font-mono font-semibold text-[var(--ember-text-primary)]">₹{currentCreditNoteDetails.tax_summary.total_taxable.toFixed(2)}</span></div>
-                  <div className="flex justify-between text-[var(--ember-text-secondary)]"><span>CGST Amount:</span> <span className="font-mono text-[var(--ember-text-secondary)]">₹{currentCreditNoteDetails.tax_summary.total_cgst.toFixed(2)}</span></div>
-                  <div className="flex justify-between text-[var(--ember-text-secondary)]"><span>SGST Amount:</span> <span className="font-mono text-[var(--ember-text-secondary)]">₹{currentCreditNoteDetails.tax_summary.total_sgst.toFixed(2)}</span></div>
-                  <div className="flex justify-between text-[var(--ember-text-secondary)]"><span>IGST Amount:</span> <span className="font-mono text-[var(--ember-text-secondary)]">₹{currentCreditNoteDetails.tax_summary.total_igst.toFixed(2)}</span></div>
-                  <div className="flex justify-between font-bold border-t border-[var(--ember-border)] pt-2 text-sm text-[var(--ember-primary)]">
-                    <span>Grand Total:</span>
-                    <span className="font-mono font-black text-emerald-600 dark:text-emerald-400">₹{currentCreditNoteDetails.tax_summary.total_value.toFixed(2)}</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Audit Timeline Log */}
-              <div className="space-y-3 border-t border-[var(--ember-border)] pt-5">
-                <span className="text-xs font-bold uppercase tracking-wider text-[var(--ember-text-secondary)] block">Audit Timeline Log</span>
-                {currentCreditNoteDetails.audit_timeline.length === 0 ? (
-                  <p className="text-xs text-[var(--ember-text-muted)] italic">No audit records found.</p>
-                ) : (
-                  <div className="relative border-l-2 border-[var(--ember-primary)]/40 pl-4 ml-2 space-y-4">
-                    {currentCreditNoteDetails.audit_timeline.map((log) => (
-                      <div key={log.id} className="relative text-xs font-sans">
-                        <div className="absolute -left-[21px] top-1.5 bg-[var(--ember-primary)] rounded-full w-2.5 h-2.5"></div>
-                        <div className="flex items-center gap-2 text-[var(--ember-text-secondary)] mb-0.5">
-                          <span className="font-bold text-[var(--ember-text-primary)]">{log.user_action}</span>
-                          <span>•</span>
-                          <span className="font-mono text-[10px] text-[var(--ember-text-muted)]">{log.timestamp}</span>
-                        </div>
-                        {log.new_value && (
-                          <div className="bg-[var(--ember-bg)] border border-[var(--ember-border)] p-2.5 rounded-lg mt-1 font-mono text-[10px] text-[var(--ember-text-secondary)] overflow-x-auto max-w-full">
-                            {log.new_value}
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Modal Footer */}
-            <div className="px-6 py-4 border-t border-[var(--ember-border)] bg-[var(--ember-surface-raised)] flex justify-between items-center">
-              <button
-                onClick={() => handlePrintCreditNote(selectedCreditNoteNo!)}
-                className="ember-btn-primary px-4 py-2 text-xs flex items-center gap-1.5 cursor-pointer"
-              >
-                <Printer className="w-3.5 h-3.5" /> Print / Save Voucher
-              </button>
-              <button
-                onClick={() => setShowViewCreditNoteModal(false)}
-                className="ember-btn-secondary px-5 py-2 text-xs cursor-pointer"
-              >
-                Close View
-              </button>
-            </div>
-          </div>
-        </div>
+      {showViewCreditNoteModal && currentCreditNoteDetails && selectedCreditNoteNo && (
+        <CreditNoteDetailsModal
+          creditNoteNo={selectedCreditNoteNo}
+          details={currentCreditNoteDetails}
+          onPrint={handlePrintCreditNote}
+          onClose={() => setShowViewCreditNoteModal(false)}
+        />
       )}
 
       {showEditCreditNoteModal && selectedCreditNoteNo && (

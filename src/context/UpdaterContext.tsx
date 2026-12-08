@@ -171,12 +171,18 @@ export const UpdaterProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setError({ type: errType, message: errMsg });
     };
 
+    const onDbConnected = () => {
+      UpdateSettingsService.runMigrations().then(refreshSettings);
+    };
+    window.addEventListener("db-profile-connected", onDbConnected);
+
     service.on("StateChanged", onStateChanged);
     service.on("DownloadProgress", onDownloadProgress);
     service.on("UpdateAvailable", onUpdateAvailable);
     service.on("Failed", onFailed);
 
     return () => {
+      window.removeEventListener("db-profile-connected", onDbConnected);
       service.off("StateChanged", onStateChanged);
       service.off("DownloadProgress", onDownloadProgress);
       service.off("UpdateAvailable", onUpdateAvailable);
